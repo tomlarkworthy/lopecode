@@ -25835,8 +25835,11 @@ Themes are sourced from NotebookKit. A theme is fetched *once* from Github once 
 const _17bj13d = function _9(disk_svg){return(
 disk_svg()
 )};
-const _fl78rz = function _disk_svg(html){return(
-fill => html`<svg ${ fill ? `fill="${ fill }" ` : '' }width="50px" height="50px" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><rect height="4" width="4" x="20" y="50"/><rect height="4" width="16" x="28" y="50"/><path d="M32,38a8,8,0,1,0-8-8A8.009,8.009,0,0,0,32,38Zm0-12a4,4,0,1,1-4,4A4,4,0,0,1,32,26Z"/><path d="M6,62H58a2,2,0,0,0,2-2V15a2,2,0,0,0-.586-1.414l-11-11A2,2,0,0,0,47,2H6A2,2,0,0,0,4,4V60A2,2,0,0,0,6,62Zm42-4H16V46H48ZM16,6H31v4h4V6h4v8H16ZM8,6h4V16a2,2,0,0,0,2,2H41a2,2,0,0,0,2-2V6h3.172L56,15.829V58H52V44a2,2,0,0,0-2-2H14a2,2,0,0,0-2,2V58H8Z"/></svg>`
+const _diskmk = function _disk_svg_markup(){return(
+fill => `<svg ${ fill ? `fill="${ fill }" ` : '' }width="50px" height="50px" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><rect height="4" width="4" x="20" y="50"/><rect height="4" width="16" x="28" y="50"/><path d="M32,38a8,8,0,1,0-8-8A8.009,8.009,0,0,0,32,38Zm0-12a4,4,0,1,1-4,4A4,4,0,0,1,32,26Z"/><path d="M6,62H58a2,2,0,0,0,2-2V15a2,2,0,0,0-.586-1.414l-11-11A2,2,0,0,0,47,2H6A2,2,0,0,0,4,4V60A2,2,0,0,0,6,62Zm42-4H16V46H48ZM16,6H31v4h4V6h4v8H16ZM8,6h4V16a2,2,0,0,0,2,2H41a2,2,0,0,0,2-2V6h3.172L56,15.829V58H52V44a2,2,0,0,0-2-2H14a2,2,0,0,0-2,2V58H8Z"/></svg>`
+)};
+const _fl78rz = function _disk_svg(html,disk_svg_markup){return(
+fill => html([disk_svg_markup(fill)])
 )};
 const _ibwdcx = function _11(md){return(
 md`## Implementation`
@@ -26316,7 +26319,7 @@ const _4zsqot = function _actionHandler(Inputs,getSourceModule,notebook_name,_ru
     }
   };
 };
-const _lhn762 = function _exportToHTML(_runtime,cssForTheme,css,location,keepalive,exporter_module,$0,additionalMainUrl,resolutionsPin,resolveHeadless,defaultExportOptions,defaultViewHash,resolveExportHash,Runtime){return(
+const _lhn762 = function _exportToHTML(_runtime,cssForTheme,css,location,keepalive,exporter_module,$0,additionalMainUrl,resolutionsPin,resolveHeadless,resolvePrerender,defaultExportOptions,defaultViewHash,resolveExportHash,Runtime){return(
 async function exportToHTML({mains = new Map(), runtime = _runtime, options = {}} = {}) {
         // Callers hand in the LIVE runtime.mains (actionHandler does exactly that) and
         // everything below adds to this map — the extra mains especially. Mutating it writes an
@@ -26399,9 +26402,7 @@ async function exportToHTML({mains = new Map(), runtime = _runtime, options = {}
         }
         // Prerender defaults ON (matching the exporter UI toggle); only an explicit
         // "prerender": false in bootconf.json turns it off. Flag persists across re-exports.
-        if (options.prerender == null) {
-            options.prerender = conf.prerender !== false;
-        }
+        options.prerender = resolvePrerender(options.prerender, conf.prerender);
         // Snapshot the live lopepage-2 DOM (only when exporting this running notebook).
         // The snapshot keeps its id="lopepage-2" and scoped styles unchanged; book() emits it
         // as light DOM (so parsers read it) and hoists it into a shadow root before boot, so
@@ -26790,6 +26791,35 @@ const _rh4 = function _test_resolveHeadless_explicit_true_wins(expect,resolveHea
 {
   expect(resolveHeadless(true, false)).toBe(true);
   expect(resolveHeadless(true, undefined)).toBe(true);
+  return "ok";
+};
+const _rp1 = function _resolvePrerender(){return(
+function resolvePrerender(optionValue, confValue) {
+  // defaults ON; only an explicit false, from the caller or from bootconf, turns it off
+  return optionValue != null ? !!optionValue : confValue !== false;
+}
+)};
+const _rp2 = function _bootconfPrerenderLine(){return(
+function bootconfPrerenderLine(prerender) {
+  // write false too: a missing flag reads as on, so omitting it loses an opt-out on the next export
+  return prerender === false ? `,\n  "prerender": false` : prerender ? `,\n  "prerender": true` : "";
+}
+)};
+const _rp3 = function _test_prerender_opt_out_survives_a_round_trip(expect,resolvePrerender,bootconfPrerenderLine)
+{
+  // the regression: an opt-out lasted one save because false was never written back
+  const written = JSON.parse(`{"headless": true${bootconfPrerenderLine(false)}}`);
+  expect(written.prerender).toBe(false);
+  expect(resolvePrerender(undefined, written.prerender)).toBe(false);
+  expect(JSON.parse(`{"a": 1${bootconfPrerenderLine(true)}}`).prerender).toBe(true);
+  return "ok";
+};
+const _rp4 = function _test_resolvePrerender_defaults_on(expect,resolvePrerender)
+{
+  expect(resolvePrerender(undefined, undefined)).toBe(true);
+  expect(resolvePrerender(undefined, true)).toBe(true);
+  expect(resolvePrerender(false, true)).toBe(false);
+  expect(resolvePrerender(true, false)).toBe(true);
   return "ok";
 };
 const _amain1 = function _parseAdditionalMains(){return(
@@ -27666,24 +27696,6 @@ const _kxkh98 = async function _module_specs(task,included_modules,TRACE_MODULE,
 const _1r3eg9r = function _findImports(){return(
 cells => [...cells.keys()].filter(name => typeof name === 'string' && name.startsWith('module ')).map(name => name.replace('module ', ''))
 )};
-const _15bukmh = function _getFileAttachments(){return(
-module => {
-  let fileMap;
-  const FileAttachment = module._builtins.get('FileAttachment');
-  const backup_get = Map.prototype.get;
-  const backup_has = Map.prototype.has;
-  Map.prototype.has = Map.prototype.get = function (...args) {
-    fileMap = this;
-  };
-  try {
-    FileAttachment('');
-  } catch (e) {
-  }
-  Map.prototype.has = backup_has;
-  Map.prototype.get = backup_get;
-  return fileMap;
-}
-)};
 const _1omzjc4 = function _streamingModuleOrder(){return(
 (mainNames, specByName, blockByName) => {
     // Small blocks first, so each one unblocks the parser sooner: bootconf-declared mains lead (they
@@ -27705,7 +27717,7 @@ const _1omzjc4 = function _streamingModuleOrder(){return(
     ];
   }
 )};
-const _111n4kn = function _book(task,inlineModule,inlineGzipModule,es_module_shims,runtime_gz,inspector_gz,module_specs,lopemodule,streamingModuleOrder,lopebook){return(
+const _111n4kn = function _book(task,inlineModule,inlineGzipModule,es_module_shims,runtime_gz,inspector_gz,module_specs,lopemodule,streamingModuleOrder,lopebook,bootconfPrerenderLine){return(
 (async () => {
   const cssBlocks = task.options.style
     .map(([url, content]) => inlineModule(url, content, { mime: "text/css" }))
@@ -27741,7 +27753,7 @@ const _111n4kn = function _book(task,inlineModule,inlineGzipModule,es_module_shi
     task.options.tickDelayMs != null
       ? `,\n  "tickDelayMs": ${JSON.stringify(task.options.tickDelayMs)}`
       : "";
-  const prerenderLine = task.options.prerender ? `,\n  "prerender": true` : "";
+  const prerenderLine = bootconfPrerenderLine(task.options.prerender);
   const bootconfBlock =
     `<script id="bootconf.json"
         type="text/plain"
@@ -29311,9 +29323,16 @@ function getCompactISODate() {
 const _7vqfq9 = function _84(md){return(
 md`## Additional Tests`
 )};
-const _8765p8 = function _diskDataUrl(disk_svg){return(
-`data:image/svg+xml;base64,${ btoa(disk_svg('white').outerHTML).replaceAll('<?xml version="1.0" ?>', '').replaceAll('\n', '') }`
+const _8765p8 = function _diskDataUrl(disk_svg_markup){return(
+`data:image/svg+xml;base64,${ btoa(disk_svg_markup('white')) }`
 )};
+const _dkurlt = function _test_diskDataUrl_needs_no_dom(diskDataUrl,disk_svg_markup,lopebook,expect)
+{
+  // the favicon is built from the markup string alone, so lopebook runs where there is no DOM (a Worker)
+  expect(atob(diskDataUrl.slice('data:image/svg+xml;base64,'.length))).toBe(disk_svg_markup('white'));
+  expect(lopebook({ title: 't' })).toContain(`<link rel="icon" href="${ diskDataUrl }">`);
+  return 'ok';
+}
 const _z4k2or = function _task(flowQueue){return(
 flowQueue({ timeout_ms: 20000 })
 )};
@@ -29642,6 +29661,7 @@ export default function define(runtime, observer) {
   main.define("module @tomlarkworthy/dom-view", async () => runtime.module((await import("/@tomlarkworthy/dom-view.js?v=4")).default));  
   main.define("module @tomlarkworthy/module-map", async () => runtime.module((await import("/@tomlarkworthy/module-map.js?v=4")).default));  
   main.define("module @tomlarkworthy/runtime-sdk", async () => runtime.module((await import("/@tomlarkworthy/runtime-sdk.js?v=4")).default));  
+  main.define("module @tomlarkworthy/fileattachments", async () => runtime.module((await import("/@tomlarkworthy/fileattachments.js?v=4")).default));  
   main.define("module @tomlarkworthy/jest-expect-standalone", async () => runtime.module((await import("/@tomlarkworthy/jest-expect-standalone.js?v=4")).default));  
   main.define("module @tomlarkworthy/themes", async () => runtime.module((await import("/@tomlarkworthy/themes.js?v=4")).default));  
   main.define("module @tomlarkworthy/js-toolchain", async () => runtime.module((await import("/@tomlarkworthy/js-toolchain.js?v=4")).default));  
@@ -29654,7 +29674,8 @@ export default function define(runtime, observer) {
   $def("_mob2ng", null, ["md"], _mob2ng);  
   $def("_1n6u02c", null, ["md"], _1n6u02c);  
   $def("_17bj13d", null, ["disk_svg"], _17bj13d);  
-  $def("_fl78rz", "disk_svg", ["html"], _fl78rz);  
+  $def("_diskmk", "disk_svg_markup", [], _diskmk);
+  $def("_fl78rz", "disk_svg", ["html","disk_svg_markup"], _fl78rz);  
   $def("_ibwdcx", null, ["md"], _ibwdcx);  
   $def("_1p4bp3o", "exporter", ["actionHandler","css","keepalive","exporter_module","variable","domView","view","disk_svg","linkTo","Inputs","themes","viewof theme_assets"], _1p4bp3o);  
   $def("_14mjs7h", "copyTextToClipboard", ["globalThis"], _14mjs7h);  
@@ -29663,7 +29684,7 @@ export default function define(runtime, observer) {
   $def("_1u2ju69", "forkAnchor", ["exportAnchor"], _1u2ju69);  
   $def("_1a8n42w", "downloadAnchor", ["exportAnchor"], _1a8n42w);  
   $def("_4zsqot", "actionHandler", ["Inputs","getSourceModule","notebook_name","_runtime","exportToHTML","htmlToConsoleSnippet","copyTextToClipboard","view","linkTo","location","getCompactISODate","parseAdditionalMains","exportTitle","fileStem"], _4zsqot);  
-  $def("_lhn762", "exportToHTML", ["_runtime","cssForTheme","css","location","keepalive","exporter_module","viewof task","additionalMainUrl","resolutionsPin","resolveHeadless","defaultExportOptions","defaultViewHash","resolveExportHash","Runtime"], _lhn762);
+  $def("_lhn762", "exportToHTML", ["_runtime","cssForTheme","css","location","keepalive","exporter_module","viewof task","additionalMainUrl","resolutionsPin","resolveHeadless","resolvePrerender","defaultExportOptions","defaultViewHash","resolveExportHash","Runtime"], _lhn762);
   $def("_stub001", "stubModuleSlugs", ["isModuleVar","isDynamicVar"], _stub001);
   $def("_stub002", "test_stubModuleSlugs_names_a_module_with_no_cells", ["expect","stubModuleSlugs"], _stub002);
   $def("_stub003", "test_stubModuleSlugs_spares_a_name_whose_other_copy_has_cells", ["expect","stubModuleSlugs"], _stub003);
@@ -29691,6 +29712,10 @@ export default function define(runtime, observer) {
   $def("_rh2", "test_resolveHeadless_explicit_false_survives", ["expect","resolveHeadless"], _rh2);
   $def("_rh3", "test_resolveHeadless_absent_falls_back_to_bootconf", ["expect","resolveHeadless"], _rh3);
   $def("_rh4", "test_resolveHeadless_explicit_true_wins", ["expect","resolveHeadless"], _rh4);
+  $def("_rp1", "resolvePrerender", [], _rp1);
+  $def("_rp2", "bootconfPrerenderLine", [], _rp2);
+  $def("_rp3", "test_prerender_opt_out_survives_a_round_trip", ["expect","resolvePrerender","bootconfPrerenderLine"], _rp3);
+  $def("_rp4", "test_resolvePrerender_defaults_on", ["expect","resolvePrerender"], _rp4);
   $def("_amain1", "parseAdditionalMains", [], _amain1);
   $def("_amain2", "test_parseAdditionalMains_splits_on_commas_and_spaces", ["expect","parseAdditionalMains"], _amain2);
   $def("_amain3", "test_parseAdditionalMains_empty_contributes_nothing", ["expect","parseAdditionalMains"], _amain3);
@@ -29732,9 +29757,8 @@ export default function define(runtime, observer) {
   $def("_16u7vne", "included_modules", ["moduleNames","excluded_module_names"], _16u7vne);  
   $def("_kxkh98", "module_specs", ["task","included_modules","TRACE_MODULE","task_runtime","isModuleVar","isDynamicVar","getFileAttachments","main","generate_module_source","moduleNames"], _kxkh98);  
   $def("_1r3eg9r", "findImports", [], _1r3eg9r);  
-  $def("_15bukmh", "getFileAttachments", [], _15bukmh);  
   $def("_1omzjc4", "streamingModuleOrder", [], _1omzjc4);  
-  $def("_111n4kn", "book", ["task","inlineModule","inlineGzipModule","es_module_shims","runtime_gz","inspector_gz","module_specs","lopemodule","streamingModuleOrder","lopebook"], _111n4kn);  
+  $def("_111n4kn", "book", ["task","inlineModule","inlineGzipModule","es_module_shims","runtime_gz","inspector_gz","module_specs","lopemodule","streamingModuleOrder","lopebook","bootconfPrerenderLine"], _111n4kn);  
   $def("_tztkf6", null, ["Inputs","module_specs"], _tztkf6);  
   $def("_1razd4c", null, ["md"], _1razd4c);  
   $def("_avn3ei", "report", ["DOMParser","book"], _avn3ei);  
@@ -29789,7 +29813,8 @@ export default function define(runtime, observer) {
   $def("_b9np5w", null, ["md"], _b9np5w);  
   $def("_fw7q7v", "getCompactISODate", [], _fw7q7v);  
   $def("_7vqfq9", null, ["md"], _7vqfq9);  
-  $def("_8765p8", "diskDataUrl", ["disk_svg"], _8765p8);  
+  $def("_8765p8", "diskDataUrl", ["disk_svg_markup"], _8765p8);
+  $def("_dkurlt", "test_diskDataUrl_needs_no_dom", ["diskDataUrl","disk_svg_markup","lopebook","expect"], _dkurlt);  
   $def("_z4k2or", "viewof task", ["flowQueue"], _z4k2or);  
   $def("_ngmf1x", "task", ["Generators","viewof task"], _ngmf1x);  
   $def("_pfhond", "viewof output", ["Inputs"], _pfhond);  
@@ -29822,6 +29847,7 @@ export default function define(runtime, observer) {
   main.define("thisModule", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("thisModule", _));  
   main.define("keepalive", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("keepalive", _));  
   main.define("_runtime", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("runtime", "_runtime", _));  
+  main.define("getFileAttachments", ["module @tomlarkworthy/fileattachments", "@variable"], (_, v) => v.import("fileAttachmentEntries", "getFileAttachments", _));  
   main.define("main", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("main", _));  
   main.define("id", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("id", _));  
   main.define("importShim", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("importShim", _));  
@@ -31407,7 +31433,9 @@ md`Attach files to notebooks without uploading them anywhere. Massive files, no 
 
 ~~~js
 import {getFileAttachment, setFileAttachment, removeFileAttachment, jsonFileAttachment, createFileAttachment} from '@tomlarkworthy/fileattachments'
-~~~`
+~~~
+
+To read any module's attachments, \`fileAttachmentEntries(module)\` returns \`name -> {url, mimeType}\` whichever runtime stored them; \`moduleFileAttachment(module)\` returns the module's \`FileAttachment\` function. Since \`@observablehq/runtime\` 6.1.0 (new.observablehq.com) \`module._builtins\` holds each builtin as a definition, \`[() => FileAttachment]\`, so read it through these rather than directly.`
 )};
 const _djaip8 = function _file(Inputs){return(
 Inputs.file({ label: "add file" })
@@ -31456,13 +31484,15 @@ const _durgrm = function _createFileAttachment(FileAttachmentClass){return(
   return file;
 }
 )};
-const _lask4g = function _setFileAttachment(main,getFileAttachmentsMap,$0,getFileAttachments,Event)
+const _lask4g = function _setFileAttachment(main,getFileAttachmentsMap,$0,getFileAttachments,Event,moduleFileAttachment)
 {
     return async function setFileAttachment(file, module = main) {
         file = await file;
         if (!file)
             return;
-        let FileAttachment = module._builtins.get('FileAttachment');
+        let FileAttachment = moduleFileAttachment(module);
+        if (!FileAttachment && module._builtins.has('FileAttachment'))
+            throw new Error('setFileAttachment: this module\'s FileAttachment builtin has a form it cannot read; not overwriting it');
         if (!FileAttachment) {
             // dependancies don't have FileAttachment object so lazily create one
             const fileAttachments = new Map();
@@ -31491,9 +31521,9 @@ const _12z6s2j = function _getFileAttachment(main,getFileAttachments){return(
 (name, module = main) =>
   getFileAttachments(module).get(name)
 )};
-const _jhq2u = function _removeFileAttachment(main,getFileAttachmentsMap,$0,getFileAttachments,Event){return(
+const _jhq2u = function _removeFileAttachment(main,getFileAttachmentsMap,$0,getFileAttachments,Event,moduleFileAttachment){return(
 function (name, module = main) {
-  const FileAttachment = module._builtins.get("FileAttachment");
+  const FileAttachment = moduleFileAttachment(module);
   getFileAttachmentsMap(FileAttachment).delete(name);
   // same implicit-variable nudge as setFileAttachment: recompute dependents
   const cached = module._scope.get("FileAttachment");
@@ -31503,11 +31533,11 @@ function (name, module = main) {
   $0.dispatchEvent(new Event("input"));
 }
 )};
-const _1b0vy8x = function _getFileAttachments(main,getFileAttachmentsMap,FileAttachment){return(
+const _1b0vy8x = function _getFileAttachments(main,getFileAttachmentsMap,FileAttachment,moduleFileAttachment){return(
 function getFileAttachments(module = main) {
   // classic observablehq.com gives each notebook its own FileAttachment in module._builtins;
   // notebook-kit (new.observablehq.com) has one runtime-level builtin keyed by resolved href
-  const FA = module._builtins.get("FileAttachment") ?? FileAttachment;
+  const FA = moduleFileAttachment(module) ?? FileAttachment;
   const files = new Map();
   for (const [key] of getFileAttachmentsMap(FA).entries()) {
     const name = /^[a-z][a-z0-9+.-]*:\/\//i.test(key)
@@ -31517,6 +31547,54 @@ function getFileAttachments(module = main) {
   }
   return files;
 }
+)};
+const _mfa01 = function _moduleFileAttachment(){return(
+module => {
+  const FA = module._builtins.get("FileAttachment");
+  // @observablehq/runtime 6.1.0 holds a builtin as a definition: [() => value], or [inputs, definition]
+  if (Array.isArray(FA)) return FA.length === 1 ? FA[0]() : undefined;
+  return FA;
+}
+)};
+const _mfa02 = function _test_moduleFileAttachment_unwraps_definition_form(moduleFileAttachment,getFileAttachmentsMap){return(
+(() => {
+  const filesByName = new Map([["x.gz", {name: "x.gz", href: "https://static.example/x"}]]);
+  const FA = (name) => { const r = filesByName.get(name); if (r == null) throw new Error("File not found"); return r; };
+  const of = (b) => moduleFileAttachment({_builtins: new Map(b === undefined ? [] : [["FileAttachment", b]])});
+  if (of([() => FA]) !== FA) throw new Error("definition form [() => FA] not unwrapped");
+  if (of(FA) !== FA) throw new Error("classic builtin not returned as is");
+  if (of(undefined) !== undefined) throw new Error("missing builtin should be undefined");
+  if (of([["x"], () => { throw new Error("called"); }]) !== undefined) throw new Error("[inputs, definition] form must not be called");
+  if (getFileAttachmentsMap(of([() => FA])) !== filesByName) throw new Error("capture did not find the resolver map");
+  return "ok";
+})()
+)};
+const _mfa03 = function _fileAttachmentEntries(moduleFileAttachment,getFileAttachmentsMap){return(
+module => {
+  // a module's attachments as name -> {url, mimeType}, whatever shape the runtime stores them in
+  const FA = moduleFileAttachment(module);
+  const entries = new Map();
+  if (!FA) return entries;
+  for (const [name, f] of getFileAttachmentsMap(FA))
+    entries.set(name, typeof f === "string" ? {url: f} : {...f, url: f?.url ?? f?.href});
+  return entries;
+}
+)};
+const _mfa04 = function _test_fileAttachmentEntries_normalises_every_shape(fileAttachmentEntries){return(
+(() => {
+  const resolver = (files) => { const m = new Map(files); return (name) => { const r = m.get(name); if (r == null) throw new Error("File not found"); return r; }; };
+  const read = (builtin) => [...fileAttachmentEntries({_builtins: new Map([["FileAttachment", builtin]])})];
+  const same = (got, want, what) => { if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(what + ": " + JSON.stringify(got)); };
+  // lopecode / classic: a function over {url, mimeType}
+  same(read(resolver([["a.csv", {url: "blob:a", mimeType: "text/csv"}]])), [["a.csv", {url: "blob:a", mimeType: "text/csv"}]], "classic");
+  // classic, value is a bare url
+  same(read(resolver([["b.txt", "https://x/b"]])), [["b.txt", {url: "https://x/b"}]], "string");
+  // new.observablehq.com import: [() => FileAttachment] over {name, href, mimeType}
+  same(read([() => resolver([["c.gz", {name: "c.gz", href: "https://x/c", mimeType: "application/gzip"}]])]),
+    [["c.gz", {name: "c.gz", href: "https://x/c", mimeType: "application/gzip", url: "https://x/c"}]], "definition form");
+  same([...fileAttachmentEntries({_builtins: new Map()})], [], "no builtin");
+  return "ok";
+})()
 )};
 const _5nfcyp = function _getFileAttachmentsMap(){return(
 (FileAttachment) => {
@@ -31559,7 +31637,7 @@ const _5jfk3a = function _sampleFileAttachment(DataTransfer,plainFile,$0,Event)
   $0[0].dispatchEvent(new Event("input"));
   return $0.value;
 };
-const _1mhy1zd = async function _all_module_files(attachments,main,getFileAttachmentsMap)
+const _1mhy1zd = async function _all_module_files(attachments,main,fileAttachmentEntries)
 {
     void attachments;
     // dependency for reactivity
@@ -31587,16 +31665,12 @@ const _1mhy1zd = async function _all_module_files(attachments,main,getFileAttach
     for (const mod of allMods) {
         if (mod === builtin)
             continue;
-        const FA = mod._builtins.get('FileAttachment');
-        if (!FA)
-            continue;
-        const map = getFileAttachmentsMap(FA);
-        if (!map || map.size === 0)
+        const map = fileAttachmentEntries(mod);
+        if (map.size === 0)
             continue;
         const name = nameMap.get(mod) || 'main';
         for (const [filename, entry] of map) {
-            const url = typeof entry === 'string' ? entry : entry.url;
-            const mimeType = typeof entry === 'object' ? entry.mimeType : null;
+            const {url, mimeType = null} = entry;
             let size = 0;
             try {
                 const resp = await fetch(url);
@@ -31639,17 +31713,21 @@ export default function define(runtime, observer) {
   $def("_1ky92vk", "attachments", ["Generators","viewof attachments"], _1ky92vk);  
   $def("_1l7fbod", "jsonFileAttachment", ["createFileAttachment"], _1l7fbod);  
   $def("_durgrm", "createFileAttachment", ["FileAttachmentClass"], _durgrm);  
-  $def("_lask4g", "setFileAttachment", ["main","getFileAttachmentsMap","viewof attachments","getFileAttachments","Event"], _lask4g);  
+  $def("_lask4g", "setFileAttachment", ["main","getFileAttachmentsMap","viewof attachments","getFileAttachments","Event","moduleFileAttachment"], _lask4g);  
   $def("_12z6s2j", "getFileAttachment", ["main","getFileAttachments"], _12z6s2j);  
-  $def("_jhq2u", "removeFileAttachment", ["main","getFileAttachmentsMap","viewof attachments","getFileAttachments","Event"], _jhq2u);  
-  $def("_1b0vy8x", "getFileAttachments", ["main","getFileAttachmentsMap","FileAttachment"], _1b0vy8x);  
+  $def("_jhq2u", "removeFileAttachment", ["main","getFileAttachmentsMap","viewof attachments","getFileAttachments","Event","moduleFileAttachment"], _jhq2u);  
+  $def("_1b0vy8x", "getFileAttachments", ["main","getFileAttachmentsMap","FileAttachment","moduleFileAttachment"], _1b0vy8x);  
+  $def("_mfa01", "moduleFileAttachment", [], _mfa01);  
+  $def("_mfa02", "test_moduleFileAttachment_unwraps_definition_form", ["moduleFileAttachment","getFileAttachmentsMap"], _mfa02);  
+  $def("_mfa03", "fileAttachmentEntries", ["moduleFileAttachment","getFileAttachmentsMap"], _mfa03);  
+  $def("_mfa04", "test_fileAttachmentEntries_normalises_every_shape", ["fileAttachmentEntries"], _mfa04);  
   $def("_5nfcyp", "getFileAttachmentsMap", [], _5nfcyp);  
   $def("_l3um8o", "FileAttachmentClass", ["sampleFileAttachment"], _l3um8o);  
   $def("_17tlw1p", "viewof fileInput", ["Inputs"], _17tlw1p);  
   $def("_kltp8w", "fileInput", ["Generators","viewof fileInput"], _kltp8w);  
   $def("_zsh4v4", "plainFile", [], _zsh4v4);  
   $def("_5jfk3a", "sampleFileAttachment", ["DataTransfer","plainFile","viewof fileInput","Event"], _5jfk3a);  
-  $def("_1mhy1zd", "all_module_files", ["attachments","main","getFileAttachmentsMap"], _1mhy1zd);  
+  $def("_1mhy1zd", "all_module_files", ["attachments","main","fileAttachmentEntries"], _1mhy1zd);  
   main.define("runtime", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("runtime", _));  
   main.define("main", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("main", _));  
   main.define("thisModule", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("thisModule", _));

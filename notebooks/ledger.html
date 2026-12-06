@@ -17833,7 +17833,64 @@ const _b2zk1s = async function _pds(did)
         return null;
     }
 };
-const _e6jvwf = function _params(Generators,location){return(
+    // A handle name: "-" is "." and "--" is "-", as brain-x-lopecode's decodeLabel reads it.
+const _lghosth = function _parseHostHandle(){return(
+(hostname) => {
+        const host = (hostname || '').toLowerCase();
+        const suffix = '.lopecode.com';
+        if (!host.endsWith(suffix))
+            return null;
+        const label = host.slice(0, -suffix.length);
+        const reserved = ['www', 'next', 'contrail', 'contrail-next', 'feed', 'feed-next', 'images', 'images-next'];
+        if (!/^[a-z0-9-]{1,63}$/.test(label) || /^did-[a-z]+-[a-z0-9]+$/.test(label) || reserved.includes(label) || label.startsWith('xn--'))
+            return null;
+        let out = '', run = 0;
+        for (const ch of label + '\0') {
+            if (ch === '-') {
+                run++;
+                continue;
+            }
+            if (run === 1)
+                out += '.';
+            else if (run % 2 === 0)
+                out += '-'.repeat(run / 2);
+            else
+                return null;
+            run = 0;
+            if (ch !== '\0')
+                out += ch;
+        }
+        const valid = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/.test(out);
+        return valid && out.replaceAll('-', '--').replaceAll('.', '-') === label ? out : null;
+    }
+)};
+const _lghostt = function _test_parseHostHandle(parseHostHandle)
+{
+    const cases = [
+        ['larkworthy-bsky-social.lopecode.com', 'larkworthy.bsky.social'],
+        ['ab--c-bsky-social.lopecode.com', 'ab-c.bsky.social'],
+        ['alice-test--next.lopecode.com', 'alice.test-next'],
+        ['Larkworthy-Bsky-Social.lopecode.com', 'larkworthy.bsky.social'],
+        ['did-plc-j7nm3lrd5h7fm3sfhcv3lhfv.lopecode.com', null],
+        ['www.lopecode.com', null],
+        ['images-next.lopecode.com', null],
+        ['xn--a-com.lopecode.com', null],
+        ['a---b-com.lopecode.com', null],
+        ['-alice-test.lopecode.com', null],
+        ['single.lopecode.com', null],
+        [`${ 'a'.repeat(64) }-com.lopecode.com`, null],
+        ['lopecode.com', null],
+        ['larkworthy-bsky-social.example.com', null],
+        ['', null]
+    ];
+    for (const [host, want] of cases) {
+        const got = parseHostHandle(host);
+        if (got !== want)
+            throw new Error(`${ host }: ${ got } !== ${ want }`);
+    }
+    return `${ cases.length } hosts decode as brain-x-lopecode's decodeLabel does`;
+};
+const _e6jvwf = function _params(Generators,location,parseHostHandle){return(
 Generators.observe(notify => {
     const parsePath = () => {
         const m = (location.pathname || '').match(/^\/@([^/?#]+)/);
@@ -17864,7 +17921,7 @@ Generators.observe(notify => {
         const h = parseHash();
         return {
             did: h.did || parseHost() || null,
-            handle: h.handle || parsePath() || null
+            handle: h.handle || parsePath() || parseHostHandle(location.hostname) || null
         };
     };
     notify(compute());
@@ -18168,7 +18225,9 @@ export default function define(runtime, observer) {
   $def("_lgresolve", "resolvedDid", ["params"], _lgresolve);  
   $def("_cei7u8", "did", ["resolvedDid"], _cei7u8);  
   $def("_lgdiderr", "didError", ["resolvedDid"], _lgdiderr);  
-  $def("_e6jvwf", "params", ["Generators","location"], _e6jvwf);  
+  $def("_e6jvwf", "params", ["Generators","location","parseHostHandle"], _e6jvwf);
+  $def("_lghosth", "parseHostHandle", [], _lghosth);
+  $def("_lghostt", "test_parseHostHandle", ["parseHostHandle"], _lghostt);  
   $def("_17w2ygi", "isOwner", ["currentSession","did"], _17w2ygi);  
   $def("_1082244", "initial bundlesRefresh", [], _1082244);  
   $def("_sv5k2u", "mutable bundlesRefresh", ["Mutable","initial bundlesRefresh"], _sv5k2u);  

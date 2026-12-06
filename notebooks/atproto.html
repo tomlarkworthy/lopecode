@@ -34804,7 +34804,7 @@ export default function define(runtime, observer) {
 const _atp_doc = function _atp_doc(md){return(
 md`# Publish to atproto
 
-Adds **Publish** to the lopepage-2 burger menu. One click exports this runtime and posts it to your PDS as a \`com.lopecode.bundle\` record, with its \`site.standard.document\`, through [\`@tomlarkworthy/at-write\`](https://tomlarkworthy.github.io/lopecode/notebooks/atproto.html)'s publisher. When you are signed out it asks for your handle and opens the [\`@tomlarkworthy/at-login\`](https://tomlarkworthy.github.io/lopecode/notebooks/atproto.html) OAuth popup first, requesting every scope the publish needs so no second popup is needed. A small panel reports progress and ends with the link to the published page.
+Adds **Publish** to the lopepage-2 burger menu. One click exports this runtime and posts it to your PDS as a \`com.lopecode.bundle\` record, with its \`site.standard.document\`, through [\`@tomlarkworthy/at-write\`](https://tomlarkworthy.github.io/lopecode/notebooks/atproto.html)'s publisher. When you are signed out it asks for your handle and opens the [\`@tomlarkworthy/at-login\`](https://tomlarkworthy.github.io/lopecode/notebooks/atproto.html) OAuth popup first, requesting every scope the publish needs so no second popup is needed. If the session has expired at the auth server, at-login signs the page out when the publish first calls the PDS; the panel then asks for the handle in the same way, and the publish runs again after sign-in. A small panel reports progress and ends with the link to the published page.
 
 A notebook opts in by adding \`@tomlarkworthy/at-publish\` to its bootconf \`mains\`. The item registers itself on the \`lp2-menu\` set of \`@tomlarkworthy/plugin-registry\`, so lopepage-2 needs no change.`
 )};
@@ -34901,10 +34901,10 @@ async function atp_publish(session) {
 }
 )};
 const _atp_signIn = function _atp_signIn(atp_panel,startOAuth,OAUTH,atp_scopes,storage,$0,atp_publish){return(
-function atp_signIn() {
+function atp_signIn(reason) {
   // one field; submitting it is the gesture that may open the OAuth popup
   const note = document.createElement("div");
-  note.textContent = "Sign in to publish to atproto";
+  note.textContent = reason || "Sign in to publish to atproto";
   const form = document.createElement("form");
   const input = Object.assign(document.createElement("input"), { name: "handle", placeholder: "you.bsky.social", autocomplete: "username", spellcheck: false });
   try { input.value = window.localStorage.getItem("atp.handle") || ""; } catch {}
@@ -34931,26 +34931,77 @@ function atp_signIn() {
   input.focus();
 }
 )};
-const _atp_open = function _atp_open(currentSession,atp_scopes,ensureScopes,atp_publish,atp_signIn,atp_panel){return(
-function atp_open() {
-  if (!currentSession) return atp_signIn();
+const _atp_signedOut = function _atp_signedOut(){return(
+// at-login's xrpc clears storage and nulls currentSession when a refresh fails; a missing DPoP key clears storage only
+(pageSession, stored) => !pageSession || !stored
+)};
+const _test_atp_signedOut = function _test_atp_signedOut(atp_signedOut){
+  const s = { did: "did:plc:atptest" };
+  const cases = [[null, s, true], [s, null, true], [null, null, true], [s, s, false], [s, { did: "did:plc:other" }, false]];
+  for (const [page, stored, want] of cases) {
+    const got = atp_signedOut(page, stored);
+    if (got !== want) throw new Error(`page ${page?.did ?? null}, stored ${stored?.did ?? null}: expected ${want}, got ${got}`);
+  }
+  return cases.length + " cases";
+};
+const _atp_open = function _atp_open(currentSession,atp_scopes,ensureScopes,atp_publish,atp_signIn,atp_panel,$0,storage,atp_signedOut){return(
+function atp_open({ session = currentSession, publish = atp_publish, signIn = atp_signIn, signedOut = () => atp_signedOut($0.value, storage.load()) } = {}) {
+  // the options are seams for the test_atp_open_* cells; the menu passes none
+  if (!session) return signIn();
   // an OAuth session missing a scope needs the popup opened now, inside the click
   let popup = null;
-  if (currentSession.authType === "oauth") {
-    const have = new Set(currentSession.scopes || []);
+  if (session.authType === "oauth") {
+    const have = new Set(session.scopes || []);
     if (atp_scopes.some((s) => !have.has(s))) {
       try { popup = window.open("", "_blank", "width=480,height=640"); } catch {}
     }
   }
-  (async () => {
+  return (async () => {
     try {
-      const session = popup ? await ensureScopes(atp_scopes, { popup }) : currentSession;
-      await atp_publish(session);
+      await publish(popup ? await ensureScopes(atp_scopes, { popup }) : session);
     } catch (err) {
+      // at-login's xrpc signs the page out when a refresh fails: ask for sign-in, whose form publishes again
+      if (signedOut(session)) return signIn("Your session expired. Sign in again to publish.");
       if (!err?.atpShown) atp_panel.say("Sign-in failed: " + (err?.message || err), { error: true });
     }
   })();
 }
+)};
+const _test_atp_open_signs_in_again_when_refresh_fails = function _test_atp_open_signs_in_again_when_refresh_fails(atp_open,atp_scopes){return(
+(async () => {
+  const stale = { did: "did:plc:atptest", handle: "atptest.example", authType: "oauth", scopes: [...atp_scopes] };
+  const fresh = { ...stale, accessJwt: "fresh" };
+  const page = { value: stale }; // stands for at-login's mutable currentSession
+  const published = [];
+  // stands for a publish whose xrpc refresh answers 400 invalid_grant: at-login signs the page out, then throws
+  const publish = async (session) => {
+    published.push(session);
+    if (published.length === 1) {
+      page.value = null;
+      throw Object.assign(new Error('OAuth session expired \u2014 please log in again (400 {"error":"invalid_grant","error_description":"Session expired"})'), { atpShown: true });
+    }
+    return "at://" + session.did;
+  };
+  // stands for atp_signIn: the user submits the form, OAuth succeeds, the form publishes
+  let signIns = 0;
+  const signIn = async () => { signIns++; page.value = fresh; return publish(fresh); };
+  await atp_open({ session: stale, publish, signIn, signedOut: () => page.value == null });
+  if (signIns !== 1) throw new Error("expected the sign-in path once after the refresh failed, got " + signIns);
+  if (published.length !== 2 || published[1] !== fresh) throw new Error("expected one retry with the new session, got " + published.length + " publish call(s)");
+  return "signed in again and published";
+})()
+)};
+const _test_atp_open_keeps_session_on_other_errors = function _test_atp_open_keeps_session_on_other_errors(atp_open,atp_scopes){return(
+(async () => {
+  const session = { did: "did:plc:atptest", handle: "atptest.example", authType: "oauth", scopes: [...atp_scopes] };
+  const page = { value: session };
+  let published = 0, signIns = 0;
+  const publish = async () => { published++; throw Object.assign(new Error("timed out: uploading blobs"), { atpShown: true }); };
+  await atp_open({ session, publish, signIn: async () => { signIns++; }, signedOut: () => page.value == null });
+  if (signIns !== 0) throw new Error("a publish error with the session intact must not ask for sign-in, got " + signIns + " sign-in(s)");
+  if (published !== 1) throw new Error("expected 1 publish call, got " + published);
+  return "error shown, still signed in";
+})()
 )};
 const _atp_register = function _atp_register(plugins,atp_svg,atp_open,invalidation)
 {
@@ -34979,7 +35030,11 @@ export default function define(runtime, observer) {
   $def("_atppnl", "atp_panel", ["invalidation"], _atp_panel);
   $def("_atppub", "atp_publish", ["publisher","xrpc","notebook_title","atp_panel"], _atp_publish);
   $def("_atpsgn", "atp_signIn", ["atp_panel","startOAuth","OAUTH","atp_scopes","storage","mutable currentSession","atp_publish"], _atp_signIn);
-  $def("_atpopen", "atp_open", ["currentSession","atp_scopes","ensureScopes","atp_publish","atp_signIn","atp_panel"], _atp_open);
+  $def("_atpopen", "atp_open", ["currentSession","atp_scopes","ensureScopes","atp_publish","atp_signIn","atp_panel","mutable currentSession","storage","atp_signedOut"], _atp_open);
+  $def("_atpsout", "atp_signedOut", [], _atp_signedOut);
+  $def("_atptsout", "test_atp_signedOut", ["atp_signedOut"], _test_atp_signedOut);
+  $def("_atptexp", "test_atp_open_signs_in_again_when_refresh_fails", ["atp_open","atp_scopes"], _test_atp_open_signs_in_again_when_refresh_fails);
+  $def("_atptoth", "test_atp_open_keeps_session_on_other_errors", ["atp_open","atp_scopes"], _test_atp_open_keeps_session_on_other_errors);
   $def("_atpreg", "atp_register", ["plugins","atp_svg","atp_open","invalidation"], _atp_register);
   main.define("plugins", ["module @tomlarkworthy/plugin-registry", "@variable"], (_, v) => v.import("plugins", _));
   main.define("publisher", ["module @tomlarkworthy/at-write", "@variable"], (_, v) => v.import("publisher", _));

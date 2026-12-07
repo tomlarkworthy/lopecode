@@ -17882,7 +17882,10 @@ const _bpu0ol = function _test_observable_imports(decompile,compile) {return (fu
         'import {viewof$chart} from "observable:@user/nb"',
         'import {mutable$state, foo} from "observable:@user/nb"',
         'import {a} from "observable:@alice/one"\nimport {b, c as d} from "observable:@bob/two"',
-        'import {x} from "observable:d/0123456789abcdef@408"'
+        'import {x} from "observable:d/0123456789abcdef@408"',
+        'import {a$b, $c, d$} from "observable:@user/nb"',
+        'import {viewof$$x, mutable$a$b, view$z} from "observable:@user/nb"',
+        'import {a$b as c$d} from "observable:@user/nb"'
     ];
     for (const src of id) {
         const out = decompile(compile(src));
@@ -17905,6 +17908,25 @@ const _bpu0ol = function _test_observable_imports(decompile,compile) {return (fu
         throw new Error('shape names: ' + JSON.stringify(cells.map(c => c._name)));
     if (cells[2]._definition !== '(_, v) => v.import("bar", _)')
         throw new Error('alias def: ' + cells[2]._definition);
+    // notebook-kit 2.12 dedollar: only a leading viewof$/mutable$ is rewritten
+    const kept = compile('import {a$b, viewof$$x} from "observable:@user/nb"');
+    if (JSON.stringify(kept.map(c => c._name)) !== JSON.stringify([
+            'module @user/nb',
+            'a$b',
+            'viewof$x'
+        ]))
+        throw new Error('dedollar names: ' + JSON.stringify(kept.map(c => c._name)));
+    // a binding stored by the pre-2.12 rule ("a b") still decompiles
+    const legacy = decompile([
+        kept[0],
+        {
+            ...kept[1],
+            _name: 'a b',
+            _definition: '(_, v) => v.import("a b", _)'
+        }
+    ]);
+    if (legacy !== 'import {a$b} from "observable:@user/nb"')
+        throw new Error('legacy decompile: ' + legacy);
     return 'ok observable imports';
 });};
 const _jtodec = function _jtodec(md){return(
@@ -17914,7 +17936,13 @@ const _1ssxyoy = function _decompile(detranspileJavaScript,parseJavaScript) {ret
     if (!cells || cells.length === 0)
         throw new Error('js-toolchain: no cells to decompile');
     // kind B: reactive Observable imports
-    const redollar = s => s.replace(/\$/g, '$$$$').replace(/ /g, '$');
+    // inverse of compile's dedollar; a space anywhere else is from the pre-2.12 rule, which mapped every $
+    const redollar = s => {
+        const m = /^(viewof|mutable)( |[$]+)([^$ ][^ ]*)$/.exec(s);
+        if (m)
+            return `${ m[1] }$${ m[2] === ' ' ? '' : m[2] }${ m[3] }`;
+        return s.includes(' ') ? s.replace(/\$/g, '$$$$').replace(/ /g, '$') : s;
+    };
     const IMPORT_PROJECTION = /^\(_, v\) => v\.import\(("(?:[^"\\]|\\.)*"), _\)$/;
     const MODULE_LOADER = /^async \(\) => runtime\.module\(\(await import\(("(?:[^"\\]|\\.)*")\)\)\.default\)$/;
     const obs = (() => {
@@ -18138,21 +18166,8 @@ const _kg7ead = function _compile(acorn,acornOptions,transpileJavaScript) {retur
     const isObs = s => s.startsWith('observable:') || NOTEBOOK_ID.test(s);
     const toNb = s => s.startsWith('observable:') ? s.slice(11) : s;
     const dedollar = str => {
-        let d = 0, o = '';
-        for (let i = 0; i < str.length; i++) {
-            if (str[i] === '$') {
-                d++;
-                continue;
-            }
-            if (d > 0) {
-                o += d === 1 ? ' ' : '$'.repeat(d - 1);
-                d = 0;
-            }
-            o += str[i];
-        }
-        if (d > 0)
-            o += d === 1 ? ' ' : '$'.repeat(d - 1);
-        return o;
+        const m = /^(viewof|mutable)([$]+)([^$].*)$/.exec(str);
+        return m ? `${ m[1] }${ m[2].length > 1 ? m[2].slice(1) : ' ' }${ m[3] }` : str;
     };
     let program;
     try {
@@ -18721,7 +18736,9 @@ md`## Notebook Kit Port
 
 \`displayStateOf(variable)\` returns the Notebook Kit state, or \`undefined\` (e.g. non Notebook Kit cell).
 
-\`display\`, \`clear\`, \`observe\`, \`input\` and \`Mutator\` are notebook-kit 2.5.6's, loaded by \`nkRuntime\` from \`notebook-kit-runtime-2.5.6.js.gz\`. States live in WeakMap \`nkDisplayStates\``
+\`display\`, \`clear\`, \`observe\`, \`input\` and \`Mutator\` are notebook-kit 2.5.6's, loaded by \`nkRuntime\` from \`notebook-kit-runtime-2.5.6.js.gz\`. States live in WeakMap \`nkDisplayStates\`
+
+\`defineCell\` follows notebook-kit 2.12 for a mutable cell: the initialiser's output is \`initial q\`. It also accepts \`mutable q\`, the spelling before 2.12, and throws on any other output of an automutable definition. The display code is still 2.5.6's; the label of a mutable cell is \`q\`, as 2.12 shows it.`
 )};
 const _jtnkrt = async function _nkRuntime(FileAttachment,Response,DecompressionStream)
 {
@@ -18744,11 +18761,15 @@ function defineCell(main, definition, { variables = [] } = {}) {
     display: defineDisplay = true
   } = definition;
   const { display, clear, observe, input, Mutator } = nkRuntime;
-  const unprefix = (name, prefix) => {
-    if (!name.startsWith(prefix))
-      throw new Error(`expected ${prefix}: ${name}`);
-    return name.slice(prefix.length);
+  const unprefix = (name, prefixes) => {
+    const p = prefixes.find((p) => name.startsWith(p));
+    if (p === undefined)
+      throw new Error(`expected ${prefixes.join(" or ")}: ${name}`);
+    return name.slice(p.length);
   };
+  // notebook-kit 2.12 spells the initialiser `initial q`; definitions saved before it say `mutable q`
+  const mutableName =
+    automutable && output != null ? unprefix(output, ["initial ", "mutable "]) : null;
   const reuse = [...variables];
   // Keep the head variable when it can carry shadows: panes, pids and editors hold it. A head exported by
   // exporter-3 has shadows but no display state until this call registers one.
@@ -18775,16 +18796,29 @@ function defineCell(main, definition, { variables = [] } = {}) {
     nkDisplayStates.set(v, state);
   }
   state.definition = definition;
-  state.observer = observe(state, definition);
+  state.observer = observe(
+    state,
+    // the label is `q`, as in 2.12; automutable off so that neither kit's observe strips a prefix
+    mutableName === null ? definition : { ...definition, output: mutableName, automutable: false }
+  );
   state.variables = [v];
   state.autoclear = true;
   const oldShadows = [...v._shadow.values()];
   v._shadow.clear();
   const vid = output ?? (outputs.length ? `cell ${id}` : null);
-  if (
-    defineDisplay &&
-    (inputs.includes("display") || inputs.includes("view"))
-  ) {
+  // DELIBERATE DIVERGENCE from notebook-kit's src/runtime/define.ts, which tests
+  // `inputs.includes("view")` alone. There `view`/`display` are BUILTINS, so the test is sound.
+  // Here they can be ordinary imports -- @tomlarkworthy/view exports a `view` tagged template that
+  // many notebooks use -- and a cell that merely CALLS view`...` was then given a viewof companion,
+  // whose `input(display(value))` fed Generators.input the cell's value. Measured 2026-09-22 on an
+  // exporter-3 exported from observablehq.com: the `exporter` cell's value is the template strings
+  // Array, so the companion threw `TypeError: e.addEventListener is not a function` and the UI never
+  // rendered. A name a variable in module scope provides is not the builtin.
+  const kitBuiltin = (n) =>
+    inputs.includes(n) && !(v._module && v._module._scope && v._module._scope.has(n));
+  const kitDisplay = kitBuiltin("display");
+  const kitView = kitBuiltin("view");
+  if (defineDisplay && (kitDisplay || kitView)) {
     let displayVersion = -1;
     const vd = new v.constructor(2, v._module);
     vd.define(
@@ -18802,7 +18836,7 @@ function defineCell(main, definition, { variables = [] } = {}) {
       }
     );
     v._shadow.set("display", vd);
-    if (inputs.includes("view")) {
+    if (kitView) {
       const vv = new v.constructor(2, v._module, null, { shadow: {} });
       vv._shadow.set("display", vd);
       vv.define(["display"], (display) => (value) => input(display(value)));
@@ -18816,10 +18850,10 @@ function defineCell(main, definition, { variables = [] } = {}) {
   v.define(vid, inputs, body);
   if (output != null) {
     if (autoview) {
-      const o = unprefix(output, "viewof$");
+      const o = unprefix(output, ["viewof$"]);
       state.variables.push(take().define(o, [output], input));
     } else if (automutable) {
-      const o = unprefix(output, "mutable ");
+      const o = mutableName;
       const x = `cell ${id}`;
       v.define(o, [x], ([m]) => m);
       state.variables.push(
@@ -18869,6 +18903,43 @@ thisModule()
 )};
 const _jtmodg = (G, _) => G.input(_);
 
+const _jttv = function _test_defineCell_view_shadow_only_for_the_builtin(defineCell,runtime) {
+    // notebook-kit tests `inputs.includes("view")`; here `view` can be an ordinary import
+    // (@tomlarkworthy/view's tagged template), and a cell that merely calls view`...` must NOT get a
+    // viewof companion -- its value is not a DOM node, so Generators.input would throw
+    // "e.addEventListener is not a function" and take the notebook's UI with it.
+    const nkDef = (inputs) => ({ id: 1, inputs, body: () => 1, output: null, outputs: [] });
+
+    // a module whose scope PROVIDES view: the name is an import, not the builtin
+    const shadowed = runtime.module();
+    shadowed.variable(true).define("view", [], () => (s) => s);
+    const sv = defineCell(shadowed, nkDef(["view"]));
+    if (sv[0]._shadow.has("view"))
+        throw new Error("a shadowed `view` must not install a view shadow");
+
+    // nothing shadows view: the genuine kit builtin, companion still expected
+    const plain = runtime.module();
+    const pv = defineCell(plain, nkDef(["view"]));
+    if (!pv[0]._shadow.has("view"))
+        throw new Error("an unshadowed `view` must still install a view shadow");
+
+    return "ok: view shadow installed only when view is the builtin";
+};
+
+const _jtmut = function _test_defineCell_mutable_accepts_both_initialiser_spellings(defineCell,runtime) {
+    // notebook-kit 2.12 names the initialiser `initial q`; definitions saved earlier say `mutable q`
+    const def = (output) => ({ id: 7, inputs: [], body: () => 3, output, outputs: [], automutable: true, autodisplay: true });
+    for (const output of ["initial q", "mutable q"]) {
+        const vars = defineCell(runtime.module(), def(output));
+        const names = vars.map((v) => v._name);
+        if (JSON.stringify(names) !== JSON.stringify(["q", output, "cell 7", "mutable$q"]))
+            throw new Error(`${output}: ${JSON.stringify(names)}`);
+    }
+    let threw = false;
+    try { defineCell(runtime.module(), def("q")); } catch (e) { threw = true; }
+    if (!threw) throw new Error("an automutable output with neither prefix must throw");
+    return "ok: initial q and mutable q both define q, the initialiser, cell 7 and mutable$q";
+};
 export default function define(runtime, observer) {
   const main = runtime.module();
   const $def = (pid, name, deps, fn) => {
@@ -18889,6 +18960,7 @@ export default function define(runtime, observer) {
   main.define("acorn_walk", ["module @tomlarkworthy/acorn-8-11-3", "@variable"], (_, v) => v.import("acorn_walk", _));  
   main.define("keepalive", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("keepalive", _));  
   main.define("thisModule", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("thisModule", _));  
+  main.define("runtime", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("runtime", _));  
   $def("_jtocmp", null, ["md"], _jtocmp);  
   $def("_jtodcm", null, ["md"], _jtodcm);  
   $def("_jtoprr", null, ["md"], _jtoprr);  
@@ -18921,6 +18993,8 @@ export default function define(runtime, observer) {
   $def("_jtdefc", "defineCell", ["nkRuntime","nkDisplayStates"], _jtdefc);  
   $def("_jtdsof", "displayStateOf", ["nkDisplayStates"], _jtdsof);  
   $def("_jtattd", "attachDisplay", ["nkDisplayStates"], _jtattd);  
+  $def("_jtmut", "test_defineCell_mutable_accepts_both_initialiser_spellings", ["defineCell","runtime"], _jtmut);  
+  $def("_jttv", "test_defineCell_view_shadow_only_for_the_builtin", ["defineCell","runtime"], _jttv);  
   $def("_jtmod", "viewof jsToolchainModule", ["thisModule"], _jtmod);  
   $def("_jtmodg", "jsToolchainModule", ["Generators","viewof jsToolchainModule"], _jtmodg);
   return main;

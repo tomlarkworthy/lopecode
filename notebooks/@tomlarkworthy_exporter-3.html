@@ -8219,59 +8219,86 @@ const _1omzjc4 = function _streamingModuleOrder(){return(
     ];
   }
 )};
-const _111n4kn = function _book(task,inlineModule,inlineGzipModule,es_module_shims,runtime_gz,inspector_gz,module_specs,lopemodule,streamingModuleOrder,lopebook,bootconfPrerenderLine){return(
-(async () => {
-  const cssBlocks = task.options.style
+const _111n4kn = function _book(task,module_specs,bundle){return(
+bundle({ mains: task.mains, specs: module_specs, options: task.options })
+)};
+const _lcbt1 = async function _test_bundle_needs_no_runtime(bundle,expect)
+{
+  // specs alone, no live runtime and no fetch: what the lope CLI does with an unbundled directory
+  const specs = new Map([["@a/m", { url: "@a/m", source: "x", fileAttachments: new Map([["f.txt", { bytes: Uint8Array.from([104, 105]), mime: "text/plain" }]]) }]]);
+  const html = await bundle({ mains: new Map([["@a/m", {}]]), specs, options: { style: [], title: "t" }, bootloaderSource: "export default 1" });
+  expect(html).toContain("aGk=");
+  expect(html.indexOf('id="@a/m/f.txt"') < html.indexOf('id="@a/m" ')).toBe(true);
+  expect(html.indexOf('id="bootconf.json"') < html.indexOf('id="@a/m" ')).toBe(true);
+  expect(html.indexOf('id="streaming_sentinel"') > html.indexOf('id="@a/m" ')).toBe(true);
+  return 'ok';
+};
+const _lcbt2 = async function _test_lopemodule_bytes_match_fetch(lopemodule,expect)
+{
+  const viaUrl = await lopemodule({ url: "@a/m", source: "x", fileAttachments: new Map([["f.txt", "data:text/plain;base64,aGk="]]) });
+  const viaBytes = await lopemodule({ url: "@a/m", source: "x", fileAttachments: new Map([["f.txt", { bytes: Uint8Array.from([104, 105]), mime: "text/plain" }]]) });
+  // data-mime comes from the fetch's content-type, which a test DOM may leave null; compare the rest
+  const noMime = html => html.replace(/data-mime="[^"]*"/, 'data-mime=""');
+  expect(noMime(viaBytes)).toBe(noMime(viaUrl));
+  expect(viaBytes).toContain('data-mime="text/plain"');
+  return 'ok';
+};
+const _lcbndl = function _bundle(inlineModule,inlineGzipModule,es_module_shims,runtime_gz,inspector_gz,lopemodule,streamingModuleOrder,lopebook,bootconfPrerenderLine){return(
+// The page for a set of module specs, with no live runtime: book calls it with specs read from the
+// runtime, the lope CLI with specs read from an unbundled directory. system and bootloaderSource
+// default to this notebook's copies and to a fetch, as book always did.
+async ({ mains, specs, options, system, bootloaderSource }) => {
+  const cssBlocks = options.style
     .map(([url, content]) => inlineModule(url, content, { mime: "text/css" }))
     .join("\n");
-  const cssUrls = task.options.style.map(([url]) => url);
-  const systemBlocks = [
-    inlineGzipModule("es-module-shims@2.6.2", es_module_shims),
-    inlineGzipModule("@observablehq/runtime@6.0.0", runtime_gz),
-    inlineGzipModule("@observablehq/inspector@5.0.1", inspector_gz)
-  ].join("\n");
+  const cssUrls = options.style.map(([url]) => url);
+  const systemBlocks = (system ?? [
+    ["es-module-shims@2.6.2", es_module_shims],
+    ["@observablehq/runtime@6.0.0", runtime_gz],
+    ["@observablehq/inspector@5.0.1", inspector_gz]
+  ]).map(([id, gz]) => inlineGzipModule(id, gz)).join("\n");
   // Render every block first (same total work — they already all rendered in parallel), so the
   // order can be decided on the emitted byte size rather than an estimate.
   const blockByName = new Map(
     await Promise.all(
-      [...module_specs.keys()].map(async (name) => [
+      [...specs.keys()].map(async (name) => [
         name,
-        await lopemodule(module_specs.get(name))
+        await lopemodule(specs.get(name))
       ])
     )
   );
   const orderedNames = streamingModuleOrder(
-    [...task.mains.keys()],
-    module_specs,
+    [...mains.keys()],
+    specs,
     blockByName
   );
   const userBlocks = orderedNames.map((name) => blockByName.get(name)).join("");
-  const bootloader = task.options.bootloader || "@tomlarkworthy/bootloader";
+  const bootloader = options.bootloader || "@tomlarkworthy/bootloader";
   const tickLine =
-    task.options.tick != null
-      ? `,\n  "tick": ${JSON.stringify(task.options.tick)}`
+    options.tick != null
+      ? `,\n  "tick": ${JSON.stringify(options.tick)}`
       : "";
   const tickDelayLine =
-    task.options.tickDelayMs != null
-      ? `,\n  "tickDelayMs": ${JSON.stringify(task.options.tickDelayMs)}`
+    options.tickDelayMs != null
+      ? `,\n  "tickDelayMs": ${JSON.stringify(options.tickDelayMs)}`
       : "";
-  const prerenderLine = bootconfPrerenderLine(task.options.prerender);
+  const prerenderLine = bootconfPrerenderLine(options.prerender);
   const bootconfBlock =
     `<script id="bootconf.json"
         type="text/plain"
         data-mime="application/json"
 >
 {
-  "mains": ${JSON.stringify([...task.mains.keys()])},
-  "hash": "${task.options.hash || ""}",
-  "headless": ${!!task.options
+  "mains": ${JSON.stringify([...mains.keys()])},
+  "hash": "${options.hash || ""}",
+  "headless": ${!!options
     .headless}${tickLine}${tickDelayLine}${prerenderLine}
 }
 </scr` + `ipt><!--/-->`;
   // Prerender: bake the live lopepage-2 chrome+content into <body> so the page shows
   // (styled, no JS) before boot, then a MutationObserver removes it once the real
   // #lopepage-2 mounts. Snapshot captured in exportToHTML (browser side).
-  const themeCss = (task.options.style || [])
+  const themeCss = (options.style || [])
     .map(([, content]) => content)
     .join("\n");
   // Prerender: the snapshot ships as ordinary light DOM so anything that reads the HTML
@@ -8286,13 +8313,13 @@ const _111n4kn = function _book(task,inlineModule,inlineGzipModule,es_module_shi
   // stays in flow and scrolls like a normal document instead of being clipped to one
   // screenful by a fixed, overflow:hidden host.
   const prerenderBlock =
-    task.options.prerender && task.options.prerenderHTML
+    options.prerender && options.prerenderHTML
       ? [
           `<style id="lope-prerender-style">
 ${themeCss}
 #lope-prerender.lope-prerender-overlay { position: fixed; inset: 0; z-index: 2147483000; overflow: hidden; background: var(--theme-background, #fff); }
 </style>`,
-          `<div id="lope-prerender"><style>\n${themeCss}\n</style>${task.options.prerenderHTML}</div>`,
+          `<div id="lope-prerender"><style>\n${themeCss}\n</style>${options.prerenderHTML}</div>`,
           `<script id="lope-prerender-cleanup">
 (function () {
   var pr = document.getElementById('lope-prerender');
@@ -8320,13 +8347,14 @@ ${themeCss}
       : "";
   // A bootloader that is also a main is already in userBlocks, and that copy wins (it is
   // emitted first, so contentSync resolves to it). Emitting this one too just duplicates the id.
-  const bootloaderBlock = task.mains.has(bootloader)
+  const bootloaderBlock = mains.has(bootloader)
     ? ""
     : inlineModule(
         bootloader,
-        await (
-          await fetch(`https://api.observablehq.com/${bootloader}.js?v=4`)
-        ).text()
+        bootloaderSource ??
+          await (
+            await fetch(`https://api.observablehq.com/${bootloader}.js?v=4`)
+          ).text()
       );
   const blocks = [
     "<!-- CSS -->",
@@ -8350,15 +8378,15 @@ body .inputs-3a86ea-table thead th {
     bootloader,
     bodyPrepend: prerenderBlock,
     title:
-      task.options.title ||
+      options.title ||
       (typeof document !== "undefined" && document.title) ||
       "Lopecode notebook",
-    description: task.options.description,
-    image: task.options.image,
-    metas: task.options.metas,
-    head: task.options.head
+    description: options.description,
+    image: options.image,
+    metas: options.metas,
+    head: options.head
   });
-})()
+}
 )};
 const _tztkf6 = function _48(Inputs,module_specs){return(
 Inputs.table([...module_specs.entries().map(([name, spec]) => ({
@@ -9766,6 +9794,16 @@ async module => {
     }
     const moduleId = module.url.replace(/^(d\/[a-f0-9]{16})@\d+$/, '$1');
     const files = module.fileAttachments ? await Promise.all([...module.fileAttachments.entries()].map(async ([name, attachment]) => {
+      if (attachment?.bytes) {
+        // bytes given directly (the lope CLI): no fetch, no DOM
+        return `<script id="${ moduleId }/${ encodeURIComponent(name) }" 
+  type="text/plain"
+  data-encoding="base64"
+  data-mime="${ attachment.mime }"
+>
+${ await arrayBufferToBase64(attachment.bytes) }
+</scr\ipt><!--/-->`;
+      }
       const url = attachment.url || attachment;
       const file_url = `${ moduleId }/${ encodeURIComponent(name) }`;
       // Get from local when possible
@@ -10260,7 +10298,10 @@ export default function define(runtime, observer) {
   $def("_kxkh98", "module_specs", ["task","included_modules","TRACE_MODULE","task_runtime","isModuleVar","isDynamicVar","getFileAttachments","main","generate_module_source","moduleNames"], _kxkh98);  
   $def("_1r3eg9r", "findImports", [], _1r3eg9r);  
   $def("_1omzjc4", "streamingModuleOrder", [], _1omzjc4);  
-  $def("_111n4kn", "book", ["task","inlineModule","inlineGzipModule","es_module_shims","runtime_gz","inspector_gz","module_specs","lopemodule","streamingModuleOrder","lopebook","bootconfPrerenderLine"], _111n4kn);  
+  $def("_111n4kn", "book", ["task","module_specs","bundle"], _111n4kn);  
+  $def("_lcbt1", "test_bundle_needs_no_runtime", ["bundle","expect"], _lcbt1);  
+  $def("_lcbt2", "test_lopemodule_bytes_match_fetch", ["lopemodule","expect"], _lcbt2);  
+  $def("_lcbndl", "bundle", ["inlineModule","inlineGzipModule","es_module_shims","runtime_gz","inspector_gz","lopemodule","streamingModuleOrder","lopebook","bootconfPrerenderLine"], _lcbndl);  
   $def("_tztkf6", null, ["Inputs","module_specs"], _tztkf6);  
   $def("_1razd4c", null, ["md"], _1razd4c);  
   $def("_avn3ei", "report", ["DOMParser","book"], _avn3ei);  

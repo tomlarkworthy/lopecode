@@ -1,0 +1,419 @@
+const _scanBlocks = function _scanBlocks(){return(
+// Top-level <script id=…> blocks with their raw body. The first closing script tag after an opener ends the
+// block: a block that emits script tags must escape its own closer, so phantoms inside it are skipped.
+html => {
+  const out = [];
+  let i = 0;
+  for (;;) {
+    const at = html.indexOf("<script", i);
+    if (at === -1) return out;
+    const gt = html.indexOf(">", at);
+    if (gt === -1) return out;
+    const close = html.indexOf("</scr\ipt>", gt);
+    const end = close === -1 ? html.length : close + "</scr\ipt>".length;
+    const opener = html.slice(at, gt + 1);
+    const m = /^<script\s+id="([^"]+)"/.exec(opener);
+    if (m) {
+      const attr = n => new RegExp(`${n}="([^"]*)"`).exec(opener)?.[1];
+      out.push({ id: m[1], mime: attr("data-mime"), encoding: attr("data-encoding"), body: html.slice(gt + 1, close), start: at, end });
+    }
+    i = end;
+  }
+}
+)};
+const _unattr = function _unattr(){return(
+s => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&")
+)};
+const _unbundle = function _unbundle(scanBlocks,blockKinds,unattr,diskDataUrl,lopeHost){return(
+// A notebook written by exporter-3, as the files of an unbundled directory: [[path, string|bytes]].
+// Module files hold the raw block text: exporter-3's escapeScriptTags cannot be inverted (its own
+// source holds literal </scr\ipt>), and re-escaping raw text changes nothing.
+html => {
+  const blocks = scanBlocks(html);
+  const byId = new Map(blocks.map(b => [b.id, b]));
+  if (!byId.has("bootconf.json")) throw new Error("not a lopecode notebook: it has no bootconf.json block");
+  const conf = JSON.parse(byId.get("bootconf.json").body);
+  const kinds = blockKinds(blocks);
+  const mains = conf.mains;
+  const main = byId.get("main")?.body ?? "";
+  const bootloader = JSON.parse(/const \{default: define\} = await importShim\(("[^"]*")\)/.exec(main)?.[1] ?? '"@tomlarkworthy/bootloader"');
+  const style = [], system = [], modules = [], files = [], unowned = [];
+  let bootloaderSource;
+  for (const b of blocks) {
+    const kind = kinds.get(b.id);
+    if (kind === "page" || kind === "bootconf") continue;
+    if (kind === "style") style.push(b);
+    else if (kind === "system") system.push(b);
+    else if (b.id === bootloader && !mains.includes(bootloader)) bootloaderSource = b.body;
+    else if (kind === "module") modules.push(b);
+    else files.push(b);
+  }
+  const out = [];
+  const json = {
+    title: undefined, description: undefined, image: undefined, metas: [], head: undefined,
+    bootloader, mains, hash: conf.hash, headless: conf.headless,
+    tick: conf.tick, tickDelayMs: conf.tickDelayMs, prerender: conf.prerender,
+    style: style.map(b => b.id), system: system.map(b => b.id), files: {}, unowned
+  };
+  for (const b of modules) out.push([`modules/${b.id}.js`, b.body]);
+  // a file is base64 when exporter-3 wrote it; a block put in as text (sync-wiki's .md) is kept as its
+  // whole textContent, which contentSync serves, and bundle writes those bytes base64, as a browser save does
+  for (const b of files) {
+    const owner = kinds.ownerOf(b.id);
+    if (!owner) { unowned.push(b.id); continue; }
+    const name = decodeURIComponent(b.id.slice(owner.length + 1));
+    json.files[`${owner}/${name}`] = b.mime;
+    out.push([`files/${owner}/${name}`, b.encoding === "base64" ? lopeHost.base64Decode(b.body.trim()) : b.body]);
+  }
+  style.forEach((b, i) => out.push([`style/${i}.css`, b.body]));
+  for (const b of system) out.push([`system/${b.id}.b64`, b.body.replace(/^\n/, "").replace(/\n$/, "")]);
+  if (bootloaderSource != null) out.push(["bootloader.js", bootloaderSource]);
+  // lopebook writes the charset, viewport, <title> and meta tags from fields; whatever else the head
+  // holds, wherever it sits, is kept in order as head (the default favicon is lopebook's own)
+  const head = html.slice(html.indexOf("<head>") + "<head>".length, html.indexOf("</head>"));
+  json.title = /<title>([\s\S]*?)<\/title>/.exec(head)?.[1];
+  const MANAGED = new Set(["og:title", "og:type", "viewport"]);
+  for (const m of head.matchAll(/<meta (name|property)="([^"]*)" content="([^"]*)">/g)) {
+    const [, kind, key, content] = m;
+    if (MANAGED.has(key)) continue;
+    if (key === "description" || key === "og:description") json.description = unattr(content);
+    else if (key === "og:image") json.image = unattr(content);
+    else json.metas.push({ key: unattr(key), content: unattr(content), isProperty: kind === "property" });
+  }
+  const rest = head
+    .replace(/\s*<meta (name|property)="[^"]*" content="[^"]*">/g, "")
+    .replace(/\s*<meta [^>]*charset[^>]*>/gi, "")
+    .replace(/\s*<title>[\s\S]*?<\/title>/, "")
+    .trim();
+  if (rest !== `<link rel="icon" href="${ diskDataUrl }">`) json.head = rest;
+  // the prerender snapshot follows the theme <style> that opens the div and ends before the cleanup
+  // script (exporter-3's book); the theme CSS is regenerated from style/, so it is not kept
+  const div = html.indexOf('<div id="lope-prerender"><style>\n');
+  if (conf.prerender && div !== -1) {
+    const from = html.indexOf("\n</style>", div) + "\n</style>".length;
+    const to = html.indexOf('</div>\n<script id="lope-prerender-cleanup">', from);
+    out.push(["prerender.html", html.slice(from, to)]);
+  }
+  out.push(["lopecode.json", JSON.stringify(json, null, 2) + "\n"]);
+  return out;
+}
+)};
+const _bundleDir = function _bundleDir(bundle,lopeHost){return(
+// The notebook for an unbundled directory, through exporter-3's bundle(): no booted notebook, no fetch.
+async dir => {
+  const fs = lopeHost.fs;
+  const json = JSON.parse(fs.readText(`${ dir }/lopecode.json`));
+  const paths = fs.list(dir);
+  const specs = new Map();
+  for (const p of paths.filter(p => p.startsWith("modules/") && p.endsWith(".js"))) {
+    const id = p.slice("modules/".length, -".js".length);
+    specs.set(id, { url: id, source: fs.readText(`${ dir }/${ p }`), fileAttachments: new Map() });
+  }
+  // every file under files/ goes in; its mime is lopecode.json's, or guessed from the extension for a new one
+  const MIME = { md: "text/markdown", txt: "text/plain", json: "application/json", csv: "text/csv", js: "text/javascript", css: "text/css", html: "text/html", svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", gz: "application/gzip", wasm: "application/wasm", zip: "application/zip" };
+  for (const m of json.mains) if (!specs.has(m)) throw new Error(`lopecode.json mains has ${ m }, but there is no modules/${ m }.js; remove it from mains`);
+  const ownerOf = path => [...specs.keys()].filter(id => path.startsWith(id + "/")).sort((a, b) => b.length - a.length)[0];
+  const onDisk = new Set(paths.filter(p => p.startsWith("files/")));
+  // a listed file whose module was deleted is dropped with it; a listed file of a module that is still there must exist
+  const listed = Object.keys(json.files).filter(f => onDisk.has(`files/${ f }`) || ownerOf(f)).map(f => `files/${ f }`);
+  for (const p of listed) if (!onDisk.has(p)) throw new Error(`lopecode.json lists ${ p }, which is missing`);
+  for (const p of [...listed, ...[...onDisk].filter(p => !listed.includes(p)).sort()]) {
+    const path = p.slice("files/".length);
+    const owner = ownerOf(path);
+    if (!owner) throw new Error(`no module owns files/${ path }; put it under files/<module id>/, or delete it with its module`);
+    const mime = json.files[path] ?? MIME[path.split(".").pop().toLowerCase()] ?? "application/octet-stream";
+    specs.get(owner).fileAttachments.set(path.slice(owner.length + 1), { bytes: fs.readBytes(`${ dir }/${ p }`), mime });
+  }
+  const style = json.style.map((url, i) => [url, fs.readText(`${ dir }/style/${ i }.css`)]);
+  const system = json.system.map(id => [id, fs.readText(`${ dir }/system/${ id }.b64`)]);
+  const read = p => paths.includes(p) ? fs.readText(`${ dir }/${ p }`) : undefined;
+  const prerenderHTML = read("prerender.html");
+  return bundle({
+    mains: new Map(json.mains.map(m => [m, true])),
+    specs,
+    system,
+    bootloaderSource: read("bootloader.js"),
+    options: {
+      style, hash: json.hash, headless: json.headless, tick: json.tick, tickDelayMs: json.tickDelayMs,
+      prerender: json.prerender, prerenderHTML, bootloader: json.bootloader,
+      title: json.title, description: json.description, image: json.image, metas: json.metas, head: json.head
+    }
+  });
+}
+)};
+const _VERSION = function _VERSION(){return(
+"0.1.0"
+)};
+const _parseAddress = function _parseAddress(){return(
+// nb.html | nb.html:@user/mod | nb.html:@user/mod#cell | nb.html:@user/mod/file.csv | nb.html:d/… | nb.html:'any id'
+// The notebook part ends at the last ":@" or ":'", so the ":" of a URL scheme is not a separator.
+addr => {
+  let at = Math.max(addr.lastIndexOf(":@"), addr.lastIndexOf(":'"));
+  if (at === -1) {
+    // nb.html:bootconf.json and nb.html:d/… need no quotes when the notebook path ends in .html
+    const m = /^(.*?\.html?):([^@'].*)$/.exec(addr);
+    if (!m) return { notebook: addr };
+    const hash = m[2].indexOf("#");
+    return hash === -1 ? { notebook: m[1], id: m[2] } : { notebook: m[1], id: m[2].slice(0, hash), cell: m[2].slice(hash + 1) };
+  }
+  const notebook = addr.slice(0, at);
+  let rest = addr.slice(at + 1);
+  if (rest.startsWith("'")) {
+    const close = rest.indexOf("'", 1);
+    if (close === -1) throw new Error(`unclosed quote in ${ addr }`);
+    const id = rest.slice(1, close);
+    const after = rest.slice(close + 1);
+    if (after && !after.startsWith("#")) throw new Error(`unexpected ${ after } in ${ addr }`);
+    return { notebook, id, cell: after ? after.slice(1) : undefined };
+  }
+  const hash = rest.indexOf("#");
+  return hash === -1 ? { notebook, id: rest } : { notebook, id: rest.slice(0, hash), cell: rest.slice(hash + 1) };
+}
+)};
+const _blockKinds = function _blockKinds(){return(
+// What each block of a notebook is: page, bootconf, system, style, module or file. A block whose id
+// is under a module's id is that module's file, whatever its mime: a .css or .js file put in as text
+// stays a file. ls, cat and unbundle all use this.
+blocks => {
+  const PAGE = ["main", "networking_script", "streaming_sentinel", "lope-prerender-cleanup"];
+  const isModule = b => b.mime === "application/javascript" && !b.encoding && !PAGE.includes(b.id) && b.id !== "bootconf.json";
+  const ids = blocks.filter(isModule).map(b => b.id);
+  const ownerOf = id => ids.filter(m => id.startsWith(m + "/")).sort((x, y) => y.length - x.length)[0];
+  const kinds = new Map();
+  for (const b of blocks) kinds.set(b.id,
+    PAGE.includes(b.id) ? "page"
+    : b.id === "bootconf.json" ? "bootconf"
+    : ownerOf(b.id) ? "file"
+    : b.encoding === "base64+gzip" ? "system"
+    : b.encoding === "base64" ? "file"
+    : b.mime === "text/css" ? "style"
+    : isModule(b) ? "module"
+    : "file");
+  return Object.assign(kinds, { ownerOf });
+}
+)};
+const _notebookInfo = function _notebookInfo(scanBlocks,blockKinds){return(
+// The contents of a notebook, read without running it.
+html => {
+  const blocks = scanBlocks(html);
+  const conf = JSON.parse(blocks.find(b => b.id === "bootconf.json")?.body ?? "{}");
+  const mains = conf.mains ?? [];
+  const title = /<title>([\s\S]*?)<\/title>/.exec(html)?.[1];
+  const modules = [], files = [], style = [], system = [];
+  const kinds = blockKinds(blocks);
+  for (const b of blocks) {
+    const kind = kinds.get(b.id);
+    const entry = { id: b.id, bytes: b.body.length };
+    if (kind === "module") modules.push({ ...entry, boots: mains.includes(b.id), files: [] });
+    else if (kind === "file") files.push({ ...entry, bytes: b.encoding === "base64" ? Math.floor(b.body.replace(/\s+/g, "").length * 3 / 4) : b.body.length, mime: b.mime });
+    else if (kind === "style") style.push(entry);
+    else if (kind === "system") system.push(entry);
+  }
+  for (const f of files) {
+    const owner = modules.filter(m => f.id.startsWith(m.id + "/")).sort((a, b) => b.id.length - a.id.length)[0];
+    if (owner) owner.files.push({ name: decodeURIComponent(f.id.slice(owner.id.length + 1)), id: f.id, mime: f.mime, bytes: f.bytes });
+  }
+  const unowned = files.filter(f => !modules.some(m => f.id.startsWith(m.id + "/"))).map(f => f.id);
+  return { title, mains, hash: conf.hash, headless: conf.headless, modules, style: style.map(s => s.id), system: system.map(s => s.id), unowned, blocks: blocks.length };
+}
+)};
+const _moduleCells = function _moduleCells(lopeHost){return(
+// A module's cells, from running its define() against a recorder: names, inputs and functions,
+// with the imports it bridges. Nothing in the module computes.
+async (notebook, id) => {
+  const define = await lopeHost.importFrom(notebook, id);
+  const cells = [], imports = [];
+  const record = (name, inputs, fn) => {
+    const cell = { name: name ?? null, inputs: inputs ?? [], fn, pid: undefined };
+    const bridge = (inputs ?? []).find(i => typeof i === "string" && i.startsWith("module "));
+    if (typeof name === "string" && name.startsWith("module ")) imports.push({ module: name.slice(7), names: [] });
+    else if (bridge && (inputs ?? []).includes("@variable")) imports.find(m => m.module === bridge.slice(7))?.names.push(name) ?? imports.push({ module: bridge.slice(7), names: [name] });
+    else cells.push(cell);
+    return cell;
+  };
+  const variable = () => ({
+    define(...a) {
+      const [name, inputs, fn] = a.length >= 3 ? a : a.length === 2 ? (typeof a[0] === "string" ? [a[0], [], a[1]] : [null, ...a]) : [null, [], a[0]];
+      const cell = record(name, inputs, fn);
+      return { set pid(p) { cell.pid = p; }, get pid() { return cell.pid; } };
+    },
+    import() { return {}; }
+  });
+  const mod = { variable, define: (...a) => variable().define(...a), builtin() {}, import() { return {}; } };
+  define({ module: () => mod, fileAttachments: () => () => null }, () => null);
+  return { cells, imports };
+}
+)};
+const _usage = function _usage(VERSION){return(
+`lope ${ VERSION }: work with lopecode notebooks from the command line
+
+usage: lope <command> [args]
+
+  ls <addr> [--json]            what a notebook or module contains
+  cat <addr> [-o path]          print a module, a cell, a file or a block
+  unbundle <nb.html> [dir]      write a notebook as a directory of files
+  bundle <dir> [-o nb.html]     write a directory back as a notebook
+  help [command]                this text, or one command's
+  version                       print the version
+
+<addr> is nb.html, nb.html:@user/module, nb.html:@user/module#cell,
+nb.html:@user/module/file.csv, or nb.html:<any block id>, e.g. nb.html:bootconf.json`
+)};
+const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,moduleCells,scanBlocks,blockKinds,unbundle,bundleDir,lopeHost){return(
+(() => {
+  const fs = lopeHost.fs;
+  const kb = n => n < 1024 ? `${ n } B` : n < 1048576 ? `${ (n / 1024).toFixed(1) } KB` : `${ (n / 1048576).toFixed(1) } MB`;
+  const flag = (args, name) => { const i = args.indexOf(name); if (i === -1) return undefined; const v = args[i + 1]; args.splice(i, 2); return v ?? ""; };
+  const has = (args, name) => { const i = args.indexOf(name); if (i === -1) return false; args.splice(i, 1); return true; };
+  const read = p => { try { return fs.readText(p); } catch (e) { throw new Error(`cannot read ${ p }: ${ e.code ?? e.message }`); } };
+  // the block and its kind (module, file, style, …)
+  const findBlock = (html, id) => {
+    const blocks = scanBlocks(html);
+    const b = blocks.find(b => b.id === id) ?? blocks.find(b => b.id === id.replace(/\/([^/]+)$/, (_, n) => "/" + encodeURIComponent(n)));
+    return b && Object.assign(b, { kind: blockKinds(blocks).get(b.id) });
+  };
+  // an unbundled path stays inside its directory: no "..", no absolute path, from a block id of a downloaded file
+  const inside = p => !p.startsWith("/") && !p.split("/").includes("..");
+  const cmds = {
+    ls: {
+      args: "<addr> [--json]",
+      help: "List a notebook's modules (with their files), what boots and the layout; or a module's cells and imports.",
+      async run(args) {
+        const json = has(args, "--json");
+        if (args.length !== 1) return null;
+        const a = parseAddress(args[0]);
+        const html = read(a.notebook);
+        if (!a.id) {
+          const info = notebookInfo(html);
+          if (json) return JSON.stringify(info, null, 2);
+          const lines = [`${ a.notebook }: ${ info.title ?? "(no title)" }`, `boots   ${ info.mains.join(", ") || "(nothing)" }`];
+          if (info.hash) lines.push(`layout  ${ info.hash }`);
+          lines.push(`modules (${ info.modules.length }):`);
+          const w = Math.min(48, Math.max(...info.modules.map(m => m.id.length)));
+          for (const m of info.modules.sort((x, y) => x.id < y.id ? -1 : 1)) {
+            lines.push(`  ${ m.boots ? "*" : " " } ${ m.id.padEnd(w) }  ${ kb(m.bytes).padStart(9) }${ m.files.length ? `  ${ m.files.length } file${ m.files.length > 1 ? "s" : "" }` : "" }`);
+            for (const f of m.files) lines.push(`      ${ f.name }  ${ kb(f.bytes) }  ${ f.mime }`);
+          }
+          if (info.unowned.length) lines.push(`blocks with no module: ${ info.unowned.join(", ") }`);
+          lines.push(`(* boots)  style ${ info.style.length }, system ${ info.system.length }, blocks ${ info.blocks }`);
+          return lines.join("\n");
+        }
+        const b = findBlock(html, a.id);
+        if (!b) throw new Error(`${ a.notebook } has no block ${ a.id }`);
+        if (b.kind !== "module") return { code: 1, err: `lope: ${ a.id } is a ${ b.kind } block, not a module; try: lope cat ${ args[0] }` };
+        const { cells, imports } = await moduleCells(a.notebook, b.id);
+        if (json) return JSON.stringify({ id: b.id, cells: cells.map(c => ({ name: c.name, pid: c.pid, inputs: c.inputs })), imports }, null, 2);
+        const lines = [`${ b.id }: ${ cells.length } cells, ${ imports.length } imports`];
+        for (const c of cells) lines.push(`  ${ c.name ?? `(anonymous ${ c.pid ?? "" })`.replace(" )", ")") }${ c.inputs.length ? `  <- ${ c.inputs.join(", ") }` : "" }`);
+        for (const m of imports) lines.push(`  import ${ m.names.length ? `{${ m.names.join(", ") }} ` : "" }from ${ m.module }`);
+        return lines.join("\n");
+      }
+    },
+    cat: {
+      args: "<addr> [-o path]",
+      help: "Print a module's source, one cell's function, a file's bytes, or any block's text. -o writes to a file.",
+      async run(args) {
+        const o = flag(args, "-o");
+        if (args.length !== 1) return null;
+        const a = parseAddress(args[0]);
+        if (!a.id) return { code: 2, err: "lope cat: give an address inside the notebook, e.g. nb.html:@user/module (lope ls nb.html lists them)" };
+        const html = read(a.notebook);
+        const b = findBlock(html, a.id);
+        if (!b) throw new Error(`${ a.notebook } has no block ${ a.id }`);
+        let out;
+        if (a.cell != null) {
+          if (b.kind !== "module") return { code: 1, err: `lope cat: ${ a.id } is a ${ b.kind } block; only a module has cells` };
+          const { cells } = await moduleCells(a.notebook, b.id);
+          const c = cells.find(c => c.name === a.cell) ?? cells.find(c => c.pid === a.cell);
+          if (!c) throw new Error(`${ b.id } has no cell ${ a.cell }`);
+          out = String(c.fn);
+        } else if (b.encoding === "base64") out = lopeHost.base64Decode(b.body.trim());
+        else if (b.kind === "file") out = lopeHost.utf8Encode(b.body); // a text file's exact bytes, as contentSync serves them
+        else out = b.body.replace(/^\n/, "").replace(/\n$/, "");
+        if (o) { fs.write(o, out); return { err: `${ o }: ${ out.length } ${ typeof out === "string" ? "chars" : "bytes" }` }; }
+        return { out };
+      }
+    },
+    unbundle: {
+      args: "<nb.html> [dir]",
+      help: "Write the notebook as a directory: modules/, files/, style/, system/, lopecode.json. dir defaults to the file name without .html, and must be new or empty.",
+      async run(args) {
+        if (args.length < 1 || args.length > 2) return null;
+        const [nb, given] = args;
+        const dir = given ?? (/\.html?$/.test(nb) ? nb.replace(/\.html?$/, "") : null);
+        if (!dir) return { code: 2, err: `lope unbundle: ${ nb } does not end in .html; give the directory: lope unbundle ${ nb } <dir>` };
+        let existing = [];
+        try { existing = fs.list(dir); } catch {}
+        // bundle reads every file in the directory, so files left from an earlier unbundle would come back
+        if (existing.length) return { code: 1, err: `lope unbundle: ${ dir } is not empty (${ existing.length } files); give an empty or new directory` };
+        const files = unbundle(read(nb));
+        const outside = files.filter(([p]) => !inside(p)).map(([p]) => p);
+        if (outside.length) return { code: 1, err: `lope unbundle: refused, ${ outside.length } block ids would write outside ${ dir }: ${ outside.slice(0, 3).join(", ") }` };
+        for (const [p, data] of files) fs.write(`${ dir }/${ p }`, data);
+        const { unowned } = JSON.parse(files.find(([p]) => p === "lopecode.json")[1]);
+        const note = unowned.length ? `\n${ unowned.length } file blocks belong to no module in the notebook and are left out (lopecode.json "unowned"); a browser save drops them too` : "";
+        return { err: `${ dir }: ${ files.length } files${ note }` };
+      }
+    },
+    bundle: {
+      args: "<dir> [-o nb.html]",
+      help: "Write a directory made by unbundle back as one notebook file, with exporter-3's page and block order. -o defaults to <dir>.html.",
+      async run(args) {
+        const o = flag(args, "-o");
+        if (args.length !== 1) return null;
+        const dir = args[0].replace(/\/$/, "");
+        const out = o || dir + ".html";
+        const html = await bundleDir(dir);
+        fs.write(out, html);
+        return { err: `${ out }: ${ html.length } chars` };
+      }
+    },
+    version: { args: "", help: "Print the version.", async run(args) { return args.length ? null : VERSION; } },
+    help: {
+      args: "[command]",
+      help: "Print the usage, or one command's.",
+      async run(args) {
+        if (!args.length) return usage;
+        const c = cmds[args[0]];
+        return c ? `usage: lope ${ args[0] } ${ c.args }\n\n${ c.help }` : { code: 2, err: `lope: no command ${ args[0] }\n\n${ usage }` };
+      }
+    }
+  };
+  return cmds;
+})()
+)};
+const _main = function _main(argv,commands,usage){return(
+(async () => {
+  const [cmd, ...args] = argv;
+  if (!cmd || cmd === "-h" || cmd === "--help") return cmd ? usage : { err: usage, code: 2 };
+  if (cmd === "--version" || cmd === "-v") return commands.version.run([]);
+  const c = commands[cmd];
+  if (!c) return { code: 2, err: `lope: no command ${ cmd }\n\n${ usage }` };
+  if (args.includes("-h") || args.includes("--help")) return `usage: lope ${ cmd } ${ c.args }\n\n${ c.help }`;
+  const r = await c.run([...args]);
+  return r ?? { code: 2, err: `usage: lope ${ cmd } ${ c.args }` };
+})()
+)};
+
+export default function define(runtime, observer) {
+  const main = runtime.module();
+  const $def = (pid, name, deps, fn) => {
+    main.variable(observer(name)).define(name, deps, fn).pid = pid;
+  };
+  main.define("module @tomlarkworthy/exporter-3", async () => runtime.module((await import("/@tomlarkworthy/exporter-3.js?v=4")).default));
+  $def("_scanBlocks", "scanBlocks", [], _scanBlocks);
+  $def("_unattr", "unattr", [], _unattr);
+  $def("_unbundle", "unbundle", ["scanBlocks","blockKinds","unattr","diskDataUrl","lopeHost"], _unbundle);
+  $def("_bundleDir", "bundleDir", ["bundle","lopeHost"], _bundleDir);
+  $def("_VERSION", "VERSION", [], _VERSION);
+  $def("_parseAddress", "parseAddress", [], _parseAddress);
+  $def("_blockKinds", "blockKinds", [], _blockKinds);
+  $def("_notebookInfo", "notebookInfo", ["scanBlocks","blockKinds"], _notebookInfo);
+  $def("_moduleCells", "moduleCells", ["lopeHost"], _moduleCells);
+  $def("_usage", "usage", ["VERSION"], _usage);
+  $def("_commands", "commands", ["VERSION","usage","parseAddress","notebookInfo","moduleCells","scanBlocks","blockKinds","unbundle","bundleDir","lopeHost"], _commands);
+  $def("_main", "main", ["argv","commands","usage"], _main);
+  main.define("bundle", ["module @tomlarkworthy/exporter-3", "@variable"], (_, v) => v.import("bundle", _));
+  main.define("diskDataUrl", ["module @tomlarkworthy/exporter-3", "@variable"], (_, v) => v.import("diskDataUrl", _));
+  return main;
+}

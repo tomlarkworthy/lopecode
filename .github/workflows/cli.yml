@@ -1,0 +1,82 @@
+name: cli
+
+# Tests @lopecode/cli (cli/) on every change to it or to the exporter-3 notebook it is built from,
+# and publishes it to npm on a cli-v* tag:
+#   see cli/RELEASING.md; in short: bump the version, commit, git tag cli-v0.1.0 && git push origin cli-v0.1.0
+# Publishing needs an NPM_TOKEN secret on this repo: an npm granular access token with publish
+# rights to @lopecode. This workflow does not trigger atproto-publish.yml, which runs on notebooks/**.
+on:
+  push:
+    branches: [main]
+    paths: ['cli/**', 'notebooks/@tomlarkworthy_exporter-3.html', '.github/workflows/cli.yml']
+    tags: ['cli-v*']
+  pull_request:
+    paths: ['cli/**', 'notebooks/@tomlarkworthy_exporter-3.html', '.github/workflows/cli.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: cli-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # 22.15.0 is the oldest Node with module.registerHooks on the 22 line
+        node: ['22.15.0', '24']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: oven-sh/setup-bun@v2
+      - name: Build lope-cli.html
+        run: node cli/build.mjs
+      - name: Command tests and the round trip over notebooks/
+        working-directory: cli
+        run: npm test
+      - name: The Bun adapter
+        run: bun cli/bin/lope.mjs ls notebooks/atproto.html
+      - name: The packed package installs and runs
+        run: |
+          set -euo pipefail
+          cd cli && npm pack --pack-destination "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/inst" && cd "$RUNNER_TEMP/inst" && npm init -y >/dev/null
+          npm install --no-audit --no-fund "$RUNNER_TEMP"/lopecode-cli-*.tgz
+          ./node_modules/.bin/lope ls "$GITHUB_WORKSPACE/notebooks/atproto.html"
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/cli-v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write   # npm provenance
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Check the tag matches cli/package.json
+        run: |
+          set -euo pipefail
+          PKG=$(node -p "require('./cli/package.json').version")
+          TAG="${GITHUB_REF_NAME#cli-v}"
+          if [ "$PKG" != "$TAG" ]; then
+            echo "tag $GITHUB_REF_NAME implies $TAG but cli/package.json is $PKG"
+            exit 1
+          fi
+          echo "version=$PKG" >> "$GITHUB_ENV"
+      - name: Publish to npm if the version is new
+        working-directory: cli
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if npm view "@lopecode/cli@${version}" version >/dev/null 2>&1; then
+            echo "@lopecode/cli@${version} already published, skipping"
+          else
+            npm publish --provenance --access public
+          fi

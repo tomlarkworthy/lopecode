@@ -17,6 +17,18 @@ One userspace module, the Exporter, can self-serialize the entire runtime to a s
 
 Open the **[Lopecode Quickstart](https://tomlarkworthy.github.io/lopecode/notebooks/quick_start.html)**, pick a starting point and the modules you want, and press Generate. You get one HTML file, with a guided tour of it written in. Nothing to install, no build step, no account. Press `Cmd+K` / `Ctrl+K` for the command palette, and use *Save in place* from the burger menu to write the notebook back to your own disk — the file you save is the whole program.
 
+## Command line
+
+[`@lopecode/cli`](cli/) reads a notebook file without a browser: `lope ls notebook.html` lists its
+modules, files and what it boots, `lope cat notebook.html:@user/module#cell` prints one module, cell
+or file, and `lope unbundle` / `lope bundle` turn a notebook into a directory of files and back.
+
+```sh
+npx @lopecode/cli ls notebook.html      # Node 22.15+ or 23.5+; or: bunx --bun @lopecode/cli …
+```
+
+Not yet on npm; until then run it from this repository, as [cli/README.md](cli/README.md) describes.
+
 ## Table of Contents
 
 ### Gallery

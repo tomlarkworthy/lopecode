@@ -4555,9 +4555,13 @@ Two auth paths share the same output shape:
 
 Helpers:
 
-- \`xrpc(session, path, init)\` — authenticated fetch (Bearer or DPoP, picked from \`session.authType\`) with refresh-on-401.`
+- \`xrpc(session, path, init)\` — authenticated fetch (Bearer or DPoP, picked from \`session.authType\`) with refresh-on-401.
+- \`parseHandleInput(text)\` — what the handle box runs on every keystroke. Strips \`@\`, pasted bidi marks and \`bsky.app/profile/\` URLs, lowercases (the auth server matches \`login_hint\` verbatim), and returns a message for an email address, and a one-click suggestion for \`alice@bsky\` → \`alice.bsky.social\` or a bare \`alice\`. Cases: \`test_parseHandleInput\`.
+- \`searchActors(q, signal)\` — handle autocomplete from \`public.api.bsky.app\` \`app.bsky.actor.searchActorsTypeahead\`, the host \`resolvePds\` already uses. Returns \`[]\` offline. Picking a suggestion passes its DID to \`startOAuth\`, skipping handle resolution.
+
+The form prefills the last handle that signed in (\`atproto.lastHandle.v1\` in localStorage, kept through sign-out). Enter signs in with OAuth, or with the app password when one is typed. While suggestions are open, Enter picks the highlighted one; for a partial name the first is highlighted.`
 )};
-const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,startOAuth,resolvePds)
+const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,startOAuth,parseHandleInput,searchActors,describeLoginError,createAppPasswordSession)
 {
     // Compact, popover-based login surface.
     //   - signed-out rest:  32px [● sign in ▾] button → click opens popover form
@@ -4565,7 +4569,13 @@ const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,st
     // Builder, not a singleton: each call returns a fresh root, so multiple
     // consumers (atproto-login panel, at-write fallback, etc.) can all show
     // their own widget. Reactive hooks: currentSession + mutable currentSession,
-    // storage, dpopKeyStore, startOAuth, resolvePds.
+    // storage, dpopKeyStore, startOAuth, parseHandleInput, searchActors.
+    // What was typed survives the popover closing; storage.lastHandle()
+    // survives reloads and sign-out.
+    const draft = {
+        handle: '',
+        picked: null
+    };
     return () => {
         const root = document.createElement('div');
         root.style.cssText = 'position:relative;display:inline-block;font:14px Inter Tight,system-ui,sans-serif';
@@ -4667,36 +4677,54 @@ const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,st
         box-shadow:0 8px 0 rgba(26,24,20,0.06);
         font-family:Inter Tight,system-ui,sans-serif;color:#1a1814;
         z-index:50;`;
-            const labelStyle = 'font-family:\'JetBrains Mono\',ui-monospace,monospace;font-size:9px;letter-spacing:0.06em;text-transform:uppercase;color:#7a6f5e;margin-bottom:4px;display:block';
-            const inputStyle = 'width:100%;padding:8px 10px;border:1px solid #d8cdb4;background:#f5efe5;font:13px \'JetBrains Mono\',ui-monospace,monospace;color:#1a1814;box-sizing:border-box';
+            const mono = '\'JetBrains Mono\',ui-monospace,monospace';
+            const labelStyle = `font-family:${ mono };font-size:9px;letter-spacing:0.06em;text-transform:uppercase;color:#7a6f5e;margin-bottom:4px;display:block`;
+            const inputStyle = `width:100%;padding:8px 10px;border:1px solid #d8cdb4;background:#f5efe5;font:13px ${ mono };color:#1a1814;box-sizing:border-box`;
             wrap.innerHTML = `
-        <div style="display:flex;align-items:center;gap:8px;padding:4px 10px;background:#eaddc6;border-bottom:1px solid #d8cdb4;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:10px;color:#3a342b">
+        <div style="display:flex;align-items:center;gap:8px;padding:4px 10px;background:#eaddc6;border-bottom:1px solid #d8cdb4;font-family:${ mono };font-size:10px;color:#3a342b">
           <span style="color:#c54f2b">●</span>
           <span>sign in · atproto</span>
           <span data-status style="margin-left:auto;color:#7a6f5e;letter-spacing:0.04em;text-transform:uppercase;font-size:9px">idle</span>
           <span data-act="x" style="color:#9b8f76;margin-left:8px;cursor:pointer;padding:0 4px">×</span>
         </div>
         <form data-form style="padding:12px;display:flex;flex-direction:column;gap:10px">
-          <label>
-            <span style="${ labelStyle }">handle</span>
-            <input name="handle" placeholder="alice.bsky.social" autocomplete="username" required style="${ inputStyle }">
-          </label>
+          <div style="position:relative">
+            <label for="" data-handle-label style="${ labelStyle }">handle</label>
+            <div style="display:flex;align-items:center;border:1px solid #d8cdb4;background:#f5efe5">
+              <span aria-hidden="true" style="padding:0 0 0 10px;font:13px ${ mono };color:#9b8f76">@</span>
+              <input name="handle" placeholder="alice.bsky.social" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" inputmode="url"
+                role="combobox" aria-autocomplete="list" aria-expanded="false"
+                style="${ inputStyle };border:none;padding-left:2px;outline-offset:-2px">
+            </div>
+            <div data-list role="listbox" style="display:none;position:absolute;left:0;right:0;top:100%;margin-top:2px;background:#f5efe5;border:1px solid #1a1814;z-index:51;max-height:260px;overflow-y:auto"></div>
+            <div data-hint aria-live="polite" style="display:none;margin-top:4px;font-family:${ mono };font-size:10px;line-height:1.5;color:#7a6f5e"></div>
+          </div>
           <label>
             <span style="${ labelStyle }">app password <span style="color:#9b8f76;text-transform:none;letter-spacing:0">(optional, for app-pw login)</span></span>
             <input name="appPassword" type="password" placeholder="xxxx-xxxx-xxxx-xxxx" autocomplete="current-password" style="${ inputStyle }">
           </label>
-          <div data-msg style="display:none;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:10px;line-height:1.6;border:1px solid #d8cdb4;border-left:3px solid #c54f2b;background:#f5efe5;padding:6px 8px;color:#3a342b"></div>
+          <div data-msg role="alert" style="display:none;font-family:${ mono };font-size:10px;line-height:1.6;border:1px solid #d8cdb4;border-left:3px solid #c54f2b;background:#f5efe5;padding:6px 8px;color:#3a342b"></div>
           <div style="display:flex;gap:8px">
-            <button data-act="oauth" type="button" style="flex:1;padding:8px 12px;font-family:Inter Tight,sans-serif;font-size:13px;font-weight:500;background:#1a1814;color:#f5efe5;border:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between"><span>Continue with OAuth</span><span style="font-family:'JetBrains Mono',ui-monospace,monospace;font-size:10px;opacity:.7">↵</span></button>
-            <button data-act="apppw" type="submit" style="padding:8px 12px;font-family:Inter Tight,sans-serif;font-size:13px;background:transparent;color:#3a342b;border:1px solid #d8cdb4;cursor:pointer">App password</button>
+            <button data-act="oauth" type="submit" style="flex:1;padding:8px 12px;font-family:Inter Tight,sans-serif;font-size:13px;font-weight:500;background:#1a1814;color:#f5efe5;border:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between"><span>Continue with OAuth</span><span style="font-family:${ mono };font-size:10px;opacity:.7">↵</span></button>
+            <button data-act="apppw" type="button" style="padding:8px 12px;font-family:Inter Tight,sans-serif;font-size:13px;background:transparent;color:#3a342b;border:1px solid #d8cdb4;cursor:pointer">App password</button>
           </div>
-          <div style="font-family:'JetBrains Mono',ui-monospace,monospace;font-size:10px;color:#9b8f76;line-height:1.6">resolves <span style="color:#3a342b">@handle</span> → DID, then bounces to your PDS. <a href="https://bsky.app/settings/app-passwords" target="_blank" style="color:#1f4fb0">create app password ↗</a></div>
+          <div style="font-family:${ mono };font-size:10px;color:#9b8f76;line-height:1.6">resolves <span style="color:#3a342b">@handle</span> → DID, then bounces to your PDS. <a href="https://bsky.app/settings/app-passwords" target="_blank" style="color:#1f4fb0">create app password ↗</a></div>
         </form>`;
             const form = wrap.querySelector('[data-form]');
             const statusEl = wrap.querySelector('[data-status]');
             const msgEl = wrap.querySelector('[data-msg]');
+            const hintEl = wrap.querySelector('[data-hint]');
+            const listEl = wrap.querySelector('[data-list]');
             const oauthBtn = wrap.querySelector('[data-act=oauth]');
             const apppwBtn = wrap.querySelector('[data-act=apppw]');
+            const input = form.handle;
+            const listId = 'at-login-list-' + Math.random().toString(36).slice(2, 8);
+            listEl.id = listId;
+            input.setAttribute('aria-controls', listId);
+            input.id = listId + '-input';
+            wrap.querySelector('[data-handle-label]').setAttribute('for', input.id);
+            input.value = draft.handle || storage.lastHandle() || '';
+            let picked = draft.picked && draft.picked.handle === input.value ? draft.picked : null;
             const setStatus = (label, tone) => {
                 statusEl.textContent = label;
                 statusEl.style.color = tone === 'err' ? '#c54f2b' : tone === 'work' ? '#3a342b' : tone === 'ok' ? '#2e7d32' : '#7a6f5e';
@@ -4706,77 +4734,269 @@ const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,st
                 msgEl.style.borderLeftColor = tone === 'err' ? '#c54f2b' : '#7a6f5e';
                 msgEl.textContent = text;
             };
-            wrap.querySelector('[data-act=x]').addEventListener('click', closePop);
-            oauthBtn.addEventListener('click', () => {
-                const handle = form.handle.value.trim();
-                if (!handle) {
-                    showMsg('Enter your handle first.', 'err');
-                    form.handle.focus();
+            const hideMsg = () => {
+                msgEl.style.display = 'none';
+            };
+            const busy = on => {
+                oauthBtn.disabled = on;
+                apppwBtn.disabled = on;
+                input.disabled = on;
+            };
+            // Hint line under the handle: the parser's message, with its
+            // suggestion as a one-click fix.
+            const paintHint = (parsed, {strict = false} = {}) => {
+                hintEl.replaceChildren();
+                // A bare name is usually a handle half typed: say so only on submit.
+                if (!parsed || parsed.ok || !strict && (parsed.kind === 'empty' || parsed.kind === 'bare')) {
+                    hintEl.style.display = 'none';
                     return;
                 }
+                hintEl.style.display = 'block';
+                hintEl.style.color = '#c54f2b';
+                hintEl.append(parsed.message);
+                if (parsed.suggestion) {
+                    const fix = document.createElement('button');
+                    fix.type = 'button';
+                    fix.textContent = `use ${ parsed.suggestion }`;
+                    fix.style.cssText = `margin-left:6px;padding:0 6px;font:10px ${ mono };background:#eaddc6;border:1px solid #d8cdb4;color:#1a1814;cursor:pointer`;
+                    fix.addEventListener('click', () => {
+                        setValue(parsed.suggestion);
+                        input.focus();
+                    });
+                    hintEl.append(fix);
+                }
+            };
+            // Typeahead
+            let suggestions = [];
+            let active = -1;
+            let searchCtl = null;
+            let searchTimer = null;
+            const closeList = () => {
+                listEl.style.display = 'none';
+                listEl.replaceChildren();
+                suggestions = [];
+                active = -1;
+                input.setAttribute('aria-expanded', 'false');
+                input.removeAttribute('aria-activedescendant');
+            };
+            const paintActive = () => {
+                [...listEl.children].forEach((row, i) => {
+                    row.style.background = i === active ? '#eaddc6' : 'transparent';
+                    row.setAttribute('aria-selected', String(i === active));
+                });
+                if (active >= 0)
+                    input.setAttribute('aria-activedescendant', listEl.children[active].id);
+                else
+                    input.removeAttribute('aria-activedescendant');
+            };
+            const renderList = items => {
+                suggestions = items;
+                // Pre-highlight only for a partial name: when the text is already a
+                // valid handle, Enter signs in as typed unless an arrow key moved here.
+                active = items.length && !parseHandleInput(input.value).ok ? 0 : -1;
+                listEl.replaceChildren();
+                if (!items.length || document.activeElement !== input) {
+                    closeList();
+                    return;
+                }
+                items.forEach((a, i) => {
+                    // textContent only: displayName is user-controlled.
+                    const row = document.createElement('div');
+                    row.id = `${ listId }-${ i }`;
+                    row.setAttribute('role', 'option');
+                    row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:5px 8px;cursor:pointer';
+                    const av = document.createElement(a.avatar ? 'img' : 'span');
+                    av.style.cssText = 'width:24px;height:24px;border-radius:50%;flex:none;background:#d8cdb4;object-fit:cover';
+                    if (a.avatar) {
+                        av.src = a.avatar;
+                        av.alt = '';
+                        av.referrerPolicy = 'no-referrer';
+                        av.loading = 'lazy';
+                    }
+                    const text = document.createElement('div');
+                    text.style.cssText = 'display:flex;flex-direction:column;min-width:0';
+                    const name = document.createElement('span');
+                    name.style.cssText = 'font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+                    name.textContent = a.displayName || a.handle;
+                    const h = document.createElement('span');
+                    h.style.cssText = `font:10px ${ mono };color:#7a6f5e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis`;
+                    h.textContent = '@' + a.handle;
+                    text.append(name, h);
+                    row.append(av, text);
+                    row.addEventListener('mousedown', e => {
+                        e.preventDefault();
+                        accept(i);
+                    });
+                    row.addEventListener('mousemove', () => {
+                        if (active !== i) {
+                            active = i;
+                            paintActive();
+                        }
+                    });
+                    listEl.append(row);
+                });
+                listEl.style.display = 'block';
+                input.setAttribute('aria-expanded', 'true');
+                paintActive();
+            };
+            const query = parsed => {
+                clearTimeout(searchTimer);
+                searchCtl?.abort();
+                const q = parsed.query;
+                if (!q || q.length < 2 || picked) {
+                    closeList();
+                    return;
+                }
+                searchTimer = setTimeout(async () => {
+                    const ctl = searchCtl = new AbortController();
+                    const items = await searchActors(q, ctl.signal);
+                    if (!ctl.signal.aborted)
+                        renderList(items);
+                }, 150);
+            };
+            const accept = i => {
+                const a = suggestions[i];
+                if (!a)
+                    return;
+                clearTimeout(searchTimer);
+                searchCtl?.abort();
+                setValue(a.handle, a);
+                closeList();
+            };
+            const onValue = () => {
+                if (picked && picked.handle !== input.value.trim())
+                    picked = null;
+                draft.handle = input.value;
+                draft.picked = picked;
+                hideMsg();
+                const parsed = parseHandleInput(input.value);
+                paintHint(parsed);
+                return parsed;
+            };
+            const setValue = (v, account = null) => {
+                input.value = v;
+                picked = account;
+                const parsed = onValue();
+                if (!account)
+                    query(parsed);
+            };
+            input.addEventListener('input', () => query(onValue()));
+            input.addEventListener('blur', () => {
+                clearTimeout(searchTimer);
+                searchCtl?.abort();
+                closeList();
+            });
+            input.addEventListener('keydown', e => {
+                const open = listEl.style.display !== 'none' && suggestions.length > 0;
+                if (e.key === 'ArrowDown' && open) {
+                    e.preventDefault();
+                    active = (active + 1) % suggestions.length;
+                    paintActive();
+                } else if (e.key === 'ArrowUp' && open) {
+                    e.preventDefault();
+                    active = (active - 1 + suggestions.length) % suggestions.length;
+                    paintActive();
+                } else if ((e.key === 'Enter' || e.key === 'Tab' && !e.shiftKey) && open && active >= 0) {
+                    // Enter on a highlighted suggestion picks it; the next Enter signs in.
+                    e.preventDefault();
+                    accept(active);
+                } else if (e.key === 'Escape' && open) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    closeList();
+                }
+            });
+            // Validate before anything opens: a popup that flashes and closes
+            // on a typo is worse than an inline message.
+            const validated = () => {
+                const parsed = parseHandleInput(input.value);
+                if (parsed.ok) {
+                    if (parsed.value !== input.value) {
+                        input.value = parsed.value;
+                        draft.handle = parsed.value;
+                    }
+                    return parsed;
+                }
+                paintHint(parsed, { strict: true });
+                input.focus();
+                return null;
+            };
+            wrap.querySelector('[data-act=x]').addEventListener('click', closePop);
+            const startOAuthFlow = () => {
+                hideMsg();
+                const parsed = validated();
+                if (!parsed)
+                    return;
                 const popup = window.open('about:blank', 'atproto-oauth', 'width=480,height=720,popup=1');
                 if (!popup) {
                     showMsg('Popup blocked. Allow popups and try again.', 'err');
                     return;
                 }
                 setStatus('redirecting', 'work');
-                oauthBtn.disabled = true;
-                apppwBtn.disabled = true;
+                busy(true);
+                closeList();
                 (async () => {
                     try {
-                        const session = await startOAuth(handle, { popup });
+                        const session = await startOAuth(parsed.value, {
+                            popup,
+                            did: picked?.did
+                        });
                         storage.save(session);
+                        storage.rememberHandle(session.handle);
                         $0.value = session;
                     } catch (err) {
-                        showMsg(`OAuth failed: ${ err.message }`, 'err');
+                        showMsg(`OAuth failed: ${ describeLoginError(err, parsed.value) }`, 'err');
                         setStatus('rejected', 'err');
-                        oauthBtn.disabled = false;
-                        apppwBtn.disabled = false;
+                        busy(false);
                     }
                 })();
-            });
-            form.addEventListener('submit', async e => {
-                e.preventDefault();
-                const handle = form.handle.value.trim();
+            };
+            const startAppPassword = async () => {
+                hideMsg();
                 const password = form.appPassword.value.trim();
                 if (!password) {
                     showMsg('Enter an app password, or use OAuth instead.', 'err');
+                    form.appPassword.focus();
                     return;
                 }
+                const parsed = validated();
+                if (!parsed)
+                    return;
                 setStatus('verifying', 'work');
-                oauthBtn.disabled = true;
-                apppwBtn.disabled = true;
+                busy(true);
                 try {
-                    const {pds} = await resolvePds(handle);
-                    const r = await fetch(`${ pds }/xrpc/com.atproto.server.createSession`, {
-                        method: 'POST',
-                        headers: { 'content-type': 'application/json' },
-                        body: JSON.stringify({
-                            identifier: handle,
-                            password
-                        })
+                    const session = await createAppPasswordSession({
+                        identifier: parsed.value,
+                        password
                     });
-                    if (!r.ok)
-                        throw new Error(`createSession ${ r.status }: ${ await r.text() }`);
-                    const data = await r.json();
-                    const session = {
-                        did: data.did,
-                        handle: data.handle,
-                        pds,
-                        accessJwt: data.accessJwt,
-                        refreshJwt: data.refreshJwt,
-                        authType: 'app-password'
-                    };
                     storage.save(session);
+                    storage.rememberHandle(session.handle);
                     form.appPassword.value = '';
                     $0.value = session;
                 } catch (err) {
-                    showMsg(`Login failed: ${ err.message }`, 'err');
+                    showMsg(`Login failed: ${ describeLoginError(err, parsed.value) }`, 'err');
                     setStatus('rejected', 'err');
-                    oauthBtn.disabled = false;
-                    apppwBtn.disabled = false;
+                    busy(false);
                 }
+            };
+            // Enter submits the form: OAuth by default, app password when one is typed.
+            form.addEventListener('submit', e => {
+                e.preventDefault();
+                if (form.appPassword.value.trim())
+                    startAppPassword();
+                else
+                    startOAuthFlow();
             });
+            oauthBtn.addEventListener('click', e => {
+                e.preventDefault();
+                startOAuthFlow();
+            });
+            apppwBtn.addEventListener('click', startAppPassword);
+            paintHint(parseHandleInput(input.value));
+            setTimeout(() => {
+                input.focus();
+                input.select();
+            }, 0);
             return wrap;
         }
         rest.addEventListener('click', () => {
@@ -4984,7 +5204,8 @@ const _1kwp0ps = function _startOAuth(resolvePds,discoverAuthServer,dpopKeyStore
     return async (handle, opts = {}) => {
         if (!handle)
             throw new Error('Handle required for OAuth login');
-        const cleanHandle = String(handle).trim().replace(/^@/, '');
+        // Lowercase: the auth server matches login_hint against its accounts verbatim.
+        const cleanHandle = String(handle).trim().replace(/^@/, '').toLowerCase();
         let popup = opts.popup;
         const closePopup = () => {
             try {
@@ -4995,7 +5216,8 @@ const _1kwp0ps = function _startOAuth(resolvePds,discoverAuthServer,dpopKeyStore
         };
         let dpopKeyId;
         try {
-            const {did, pds} = await resolvePds(cleanHandle);
+            // opts.did: a typeahead pick already knows the DID; skip handle resolution.
+            const {did, pds} = await resolvePds(opts.did || cleanHandle);
             const meta = await discoverAuthServer(pds);
             const created = await dpopKeyStore.create();
             dpopKeyId = created.id;
@@ -5399,6 +5621,22 @@ const _1ezww3k = function _storage(safeStorage,SESSION_KEY)
         save(session) {
             safeStorage.setItem(SESSION_KEY, JSON.stringify(session));
         },
+        // The last handle that signed in. Kept apart from the session so
+        // sign-out does not forget it; it prefills the next sign-in form.
+        lastHandle() {
+            try {
+                return safeStorage.getItem('atproto.lastHandle.v1') || '';
+            } catch {
+                return '';
+            }
+        },
+        rememberHandle(handle) {
+            try {
+                if (handle && !String(handle).startsWith('did:'))
+                    safeStorage.setItem('atproto.lastHandle.v1', String(handle));
+            } catch {
+            }
+        },
         clear() {
             safeStorage.removeItem(SESSION_KEY);
             // Also wipe the v0 legacy key, otherwise load()'s migration path
@@ -5440,6 +5678,172 @@ async ({ identifier, password, persist = false } = {}) => {
 })
 };
 
+const _parsehdl = function _parseHandleInput(){return(
+raw => {
+    // Normalises what a person types into a handle box and says what is wrong
+    // with it. Returns { ok, kind, value, query, message, suggestion }:
+    //   kind  handle | did | empty | at | bare | invalid
+    //   query the text to send to typeahead (null for a DID)
+    // Syntax: atproto.com/specs/handle.
+    const HANDLE = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
+    const RESERVED = /\.(alt|arpa|example|internal|invalid|local|localhost|onion)$/;
+    const fail = (kind, value, message, suggestion = null, query = value) => ({
+        ok: false,
+        kind,
+        value,
+        query,
+        message,
+        suggestion
+    });
+    let s = String(raw ?? '').replace(/[​-‏‪-‮⁠-⁤﻿]/g, '').trim();
+    const profile = s.match(/^(?:https?:\/\/)?(?:www\.)?bsky\.app\/profile\/([^/?#\s]+)/i);
+    if (profile)
+        s = decodeURIComponent(profile[1]);
+    s = s.replace(/^https?:\/\//i, '').replace(/\/+$/, '').replace(/^@+/, '');
+    if (!s)
+        return fail('empty', '', 'Enter your handle, e.g. alice.bsky.social.', null, null);
+    if (/^did:/i.test(s)) {
+        const did = 'did:' + s.slice(4);
+        if (/^did:plc:[a-z2-7]{24}$/.test(did) || /^did:web:[a-zA-Z0-9.%-]+(:[a-zA-Z0-9.%-]+)*$/.test(did))
+            return {
+                ok: true,
+                kind: 'did',
+                value: did,
+                query: null,
+                message: null,
+                suggestion: null
+            };
+        return fail('invalid', did, 'That is not a valid did:plc or did:web.', null, null);
+    }
+    const lower = s.toLowerCase();
+    if (lower.includes('@')) {
+        const at = lower.lastIndexOf('@');
+        const local = lower.slice(0, at).replace(/@/g, '');
+        const domain = lower.slice(at + 1);
+        if (!local)
+            return fail('at', lower, 'Enter your handle, e.g. alice.bsky.social.', null, null);
+        if (/^bsky(\.social|\.app)?$/.test(domain) || !domain)
+            return fail('at', lower, `Handles do not contain "@". Did you mean ${ local }.bsky.social?`, HANDLE.test(local + '.bsky.social') ? local + '.bsky.social' : null, local);
+        if (domain.includes('.'))
+            return fail('at', lower, 'That looks like an email address. Sign in with your handle, e.g. alice.bsky.social.', null, local);
+        return fail('at', lower, `Handles do not contain "@". A handle looks like alice.bsky.social.`, null, local);
+    }
+    if (/\s/.test(lower))
+        return fail('invalid', lower, 'Handles cannot contain spaces.', null, lower.replace(/\s+/g, ''));
+    if (!lower.includes('.'))
+        return fail('bare', lower, `A handle includes its domain. Did you mean ${ lower }.bsky.social?`, HANDLE.test(lower + '.bsky.social') ? lower + '.bsky.social' : null, lower);
+    if (!HANDLE.test(lower) || lower.length > 253)
+        return fail('invalid', lower, `"${ lower }" is not a valid handle. A handle looks like alice.bsky.social.`);
+    if (RESERVED.test(lower))
+        return fail('invalid', lower, `"${ lower }" uses a reserved domain and cannot be a public handle.`);
+    return {
+        ok: true,
+        kind: 'handle',
+        value: lower,
+        query: lower,
+        message: null,
+        suggestion: null
+    };
+}
+)};
+const _srchact = function _searchActors(){return(
+(() => {
+    // Handle autocomplete from the public Bluesky AppView (the same host
+    // resolvePds uses). Never throws: offline or rate-limited means no list.
+    const cache = new Map();
+    return async (q, signal) => {
+        q = String(q || '').trim().toLowerCase();
+        if (q.length < 2)
+            return [];
+        if (cache.has(q))
+            return cache.get(q);
+        try {
+            const r = await fetch(`https://public.api.bsky.app/xrpc/app.bsky.actor.searchActorsTypeahead?q=${ encodeURIComponent(q) }&limit=8`, { signal });
+            if (!r.ok)
+                return [];
+            const {actors = []} = await r.json();
+            const out = actors.filter(a => a.handle && a.handle !== 'handle.invalid').slice(0, 6).map(a => ({
+                did: a.did,
+                handle: a.handle,
+                displayName: a.displayName || '',
+                avatar: a.avatar || ''
+            }));
+            cache.set(q, out);
+            return out;
+        } catch {
+            return [];
+        }
+    };
+})()
+)};
+const _loginerr = function _describeLoginError(){return(
+(err, handle) => {
+    // resolvePds and createSession report HTTP codes; say what they mean.
+    const m = String(err?.message || err);
+    if (/^resolveHandle 400/.test(m))
+        return `No account found for @${ handle }. Check the spelling.`;
+    if (/^resolveHandle/.test(m) || /plc\.directory|did:web/.test(m))
+        return `Could not look up @${ handle } (${ m }). Check your connection and try again.`;
+    if (/createSession 401/.test(m))
+        return 'Wrong handle or app password.';
+    if (/createSession 429/.test(m))
+        return 'Too many attempts. Wait a minute and try again.';
+    return m;
+}
+)};
+const _tparsehdl = function _test_parseHandleInput(parseHandleInput)
+{
+    const cases = [
+        ['larkworthy.bsky.social', true, 'handle', 'larkworthy.bsky.social'],
+        ['  @Larkworthy.Bsky.Social ', true, 'handle', 'larkworthy.bsky.social'],
+        ['‪larkworthy.bsky.social‬', true, 'handle', 'larkworthy.bsky.social'],
+        ['https://bsky.app/profile/larkworthy.bsky.social', true, 'handle', 'larkworthy.bsky.social'],
+        ['bsky.app/profile/did:plc:j7nm3lrd5h7fm3sfhcv3lhfv', true, 'did', 'did:plc:j7nm3lrd5h7fm3sfhcv3lhfv'],
+        ['did:web:example.com', true, 'did', 'did:web:example.com'],
+        ['did:plc:nope', false, 'invalid'],
+        ['', false, 'empty'],
+        ['larkworthy@bsky', false, 'at', null, 'larkworthy.bsky.social'],
+        ['larkworthy@bsky.social', false, 'at', null, 'larkworthy.bsky.social'],
+        ['@larkworthy@bsky.social', false, 'at', null, 'larkworthy.bsky.social'],
+        ['tom@gmail.com', false, 'at', null, null],
+        ['larkworthy', false, 'bare', null, 'larkworthy.bsky.social'],
+        ['lark worthy.bsky.social', false, 'invalid'],
+        ['-bad.bsky.social', false, 'invalid'],
+        ['alice.local', false, 'invalid'],
+        ['alice.123', false, 'invalid']
+    ];
+    for (const [input, ok, kind, value, suggestion] of cases) {
+        const r = parseHandleInput(input);
+        if (r.ok !== ok || r.kind !== kind)
+            throw new Error(`${ JSON.stringify(input) }: got ok=${ r.ok } kind=${ r.kind }, want ok=${ ok } kind=${ kind }`);
+        if (value && r.value !== value)
+            throw new Error(`${ JSON.stringify(input) }: value ${ r.value }, want ${ value }`);
+        if (suggestion !== undefined && r.suggestion !== suggestion)
+            throw new Error(`${ JSON.stringify(input) }: suggestion ${ r.suggestion }, want ${ suggestion }`);
+        if (!r.ok && !r.message)
+            throw new Error(`${ JSON.stringify(input) }: no message`);
+    }
+    return `${ cases.length } inputs`;
+};
+const _tlogerr = function _test_describeLoginError(describeLoginError)
+{
+    const got = describeLoginError(new Error('resolveHandle 400'), 'alice.bsky.social');
+    if (!/No account found for @alice\.bsky\.social/.test(got))
+        throw new Error(got);
+    if (describeLoginError(new Error('other')) !== 'other')
+        throw new Error('passthrough');
+    const want = [
+        ['resolveHandle 502', /Could not look up @a\.b/],
+        ['plc.directory 404', /Could not look up @a\.b/],
+        ['createSession 401: {}', /^Wrong handle or app password/],
+        ['createSession 429: {}', /^Too many attempts/]
+    ];
+    for (const [m, re] of want)
+        if (!re.test(describeLoginError(new Error(m), 'a.b')))
+            throw new Error(`${ m } -> ${ describeLoginError(new Error(m), 'a.b') }`);
+    return got;
+};
+
 export default function define(runtime, observer) {
   const main = runtime.module();
   const $def = (pid, name, deps, fn) => {
@@ -5451,7 +5855,7 @@ export default function define(runtime, observer) {
   $def("_1ujqe0h", null, ["md"], _1ujqe0h);  
   $def("_sx6x0d", "loginWidgetView", ["loginWidget"], _sx6x0d);  
   $def("_5tv5gg", null, ["md"], _5tv5gg);  
-  $def("_1rwo1qo", "loginWidget", ["currentSession","storage","mutable currentSession","dpopKeyStore","startOAuth","resolvePds"], _1rwo1qo);  
+  $def("_1rwo1qo", "loginWidget", ["currentSession","storage","mutable currentSession","dpopKeyStore","startOAuth","parseHandleInput","searchActors","describeLoginError","createAppPasswordSession"], _1rwo1qo);  
   $def("_154siwy", "session", ["currentSession"], _154siwy);  
   $def("_y11tdh", "initial currentSession", ["storage"], _y11tdh);  
   $def("_1ct4sk5", "mutable currentSession", ["Mutable","initial currentSession"], _1ct4sk5);  
@@ -5471,6 +5875,11 @@ export default function define(runtime, observer) {
   $def("_1ham9hq", "SESSION_KEY", [], _1ham9hq);  
   $def("_1ezww3k", "storage", ["safeStorage","SESSION_KEY"], _1ezww3k);
   $def("_apwsess", "createAppPasswordSession", ["resolvePds","fetch","storage"], _apwsess);  
+  $def("_parsehdl", "parseHandleInput", [], _parsehdl);
+  $def("_srchact", "searchActors", [], _srchact);
+  $def("_loginerr", "describeLoginError", [], _loginerr);
+  $def("_tparsehdl", "test_parseHandleInput", ["parseHandleInput"], _tparsehdl);
+  $def("_tlogerr", "test_describeLoginError", ["describeLoginError"], _tlogerr);
   main.define("safeStorage", ["module @mbostock/safe-local-storage", "@variable"], (_, v) => v.import("localStorage", "safeStorage", _));  
   main.define("resolvePds", ["module @tomlarkworthy/atproto", "@variable"], (_, v) => v.import("resolvePds", _));
   return main;

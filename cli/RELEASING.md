@@ -18,9 +18,9 @@ the state before a release does not ship.
 
 ## Before the first release (state on 2026-12-10)
 
-- **The exporter-3 change is not committed.** `cli/` calls exporter-3's new `bundle` cell, which is
-  only in the working tree of `notebooks/@tomlarkworthy_exporter-3.html`. Commit it with `cli/`, or
-  CI fails. Pushing a change under `notebooks/` also runs `atproto-publish.yml`.
+`cli/` and the exporter-3 change it needs were committed together in e8822df.
+
+
 - **No `NPM_TOKEN` secret on this repository.** `lopecode-plugin` has one (set 2026-08-04), for
   `@lopecode/channel`. Not checked: whether that token still works. npm's current write tokens are
   granular access tokens with an expiry, so a copy may have expired. The token needs publish rights
@@ -28,8 +28,9 @@ the state before a release does not ship.
   alternative to a token; the job already has `id-token: write`.
 - **No `license` in `package.json`.** This repository has no license file. `lope-cli.html` carries
   third-party code (the Observable runtime and inspector, es-module-shims).
-- **The workflow has not run on GitHub.** Its steps were run by hand on macOS with Node 22.15.0,
-  24.23 and 26.7. A reviewer installed the packed tarball from a local registry with `npx`,
-  `bunx`, `bunx --bun` and `npm i -g`, and each ran `lope`.
+- **The test job passes on GitHub; the publish job has not run.** First run 2026-12-10 on e8822df
+  (run 48663645677): Node 22.15.0 and 24, the Bun adapter, and an install of the packed tarball, on
+  ubuntu-latest. Before that, a reviewer installed the packed tarball from a local registry with
+  `npx`, `bunx`, `bunx --bun` and `npm i -g`, and each ran `lope`.
 - After the release, remove the "Not yet on npm" sentence from the "Command line" section of
   `../README.md`.

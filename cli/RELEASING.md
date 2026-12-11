@@ -25,6 +25,14 @@ the state before a release does not ship.
   replacement (the job already has `id-token: write`). The token expires; renew it before a
   release fails on auth.
 
+- **0.1.1, 2026-12-11.** Under Bun, output larger than a pipe buffer was cut off at 65536 bytes
+  when the reader was slow (`lope cat nb.html:@tomlarkworthy/exporter-3 | (sleep 1; wc -c)` gave
+  65536, Node 233108). The Bun adapter exited in `process.stdout.write("", cb)`'s callback, which Bun
+  1.4 runs before the pipe drains; it now sets `process.exitCode` and lets the process end. Guarded
+  by the test "large output through a slow pipe arrives whole", which fails on the old adapter
+  (65536 against 233108), and CI now runs all command tests under Bun (`npm run test:bun`), not one
+  `ls`. 0.1.0 under `bunx --bun` has the bug; under Node it does not.
+
 ## Checking a release from a machine with a registry filter
 
 On a machine running Aikido Device Protection, a package published in the last day or so looks

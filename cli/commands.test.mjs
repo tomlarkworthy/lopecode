@@ -7,7 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const NB = new URL("../notebooks/@tomlarkworthy_exporter-3.html", import.meta.url).pathname;
-const lope = (...a) => spawnSync(process.execPath, [new URL("./adapters/node.mjs", import.meta.url).pathname, ...a], { encoding: "utf8", maxBuffer: 1 << 28 });
+// LOPE_RUNTIME=bun runs every test against the Bun adapter (npm run test:bun)
+const RUN = process.env.LOPE_RUNTIME === "bun"
+  ? ["bun", new URL("./bin/lope.mjs", import.meta.url).pathname]
+  : [process.execPath, new URL("./adapters/node.mjs", import.meta.url).pathname];
+const lope = (...a) => spawnSync(RUN[0], [...RUN.slice(1), ...a], { encoding: "utf8", maxBuffer: 1 << 28 });
 
 test("no command: usage on stderr, exit 2", () => {
   const r = lope();
@@ -205,4 +209,16 @@ test("head content that lopebook does not write survives, wherever it sat", () =
 test("lope version is package.json's version", () => {
   const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
   assert.equal(lope("version").stdout.trim(), pkg.version);
+});
+
+// Bun 1.4 ran process.stdout.write("", cb)'s callback before a pipe drained, so exiting there cut
+// `lope cat … | slow-reader` off at 65536 bytes (2026-12-11). The reader sleeps so the pipe fills.
+test("large output through a slow pipe arrives whole", () => {
+  const addr = `${NB}:@tomlarkworthy/exporter-3`;
+  const node = spawnSync(process.execPath, [new URL("./adapters/node.mjs", import.meta.url).pathname, "cat", addr], { encoding: "utf8", maxBuffer: 1 << 28 });
+  const whole = Buffer.byteLength(node.stdout);
+  assert.ok(whole > 1 << 17, `module is ${whole} bytes, too small to fill a pipe`);
+  const q = (s) => `'${s.replaceAll("'", "'\\''")}'`;
+  const r = spawnSync("sh", ["-c", `${RUN.map(q).join(" ")} cat ${q(addr)} | (sleep 1; wc -c)`], { encoding: "utf8" });
+  assert.equal(Number(r.stdout.trim()), whole);
 });

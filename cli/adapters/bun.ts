@@ -39,6 +39,6 @@ await boot({
   print: (s: string) => process.stdout.write(s + "\n"),
   writeOut: (u8: Uint8Array) => process.stdout.write(u8),
   printErr: (s: string) => process.stderr.write(s + "\n"),
-  exit: (c: number) => process.stdout.write("", () => process.exit(c)),
+  exit: (c: number) => { process.exitCode = c; },
   importId: async (key: string) => (await load(key)).namespace,
 });

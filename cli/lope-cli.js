@@ -142,7 +142,7 @@ async dir => {
 }
 )};
 const _VERSION = function _VERSION(){return(
-"0.1.0"
+"0.1.1"
 )};
 const _parseAddress = function _parseAddress(){return(
 // nb.html | nb.html:@user/mod | nb.html:@user/mod#cell | nb.html:@user/mod/file.csv | nb.html:d/… | nb.html:'any id'

@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { boot } from "../core.js";
-import { fs } from "../fs.js";
+import { fs, md5 } from "../fs.js";
 // @ts-ignore: embedded as text at compile time
 import notebookHtml from "../lope-cli.html" with { type: "text" };
 
@@ -33,6 +33,7 @@ await boot({
   notebookHtml,
   readText: (p: string) => readFileSync(p, "utf8"),
   fs,
+  md5,
   base64Decode: (s: string) => new Uint8Array(Buffer.from(s, "base64")),
   utf8Decode: (u8: Uint8Array) => Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength).toString("utf8"),
   gunzip: (u8: Uint8Array) => Bun.gunzipSync(u8),

@@ -19,12 +19,17 @@ lope cat quick_start.html:@tomlarkworthy/blank-notebook     # a module's source
 lope cat quick_start.html:@tomlarkworthy/blank-notebook#gallery   # one cell
 lope cat quick_start.html:@tomlarkworthy/acorn-8-11-3/acorn-8.11.3.js.gz -o acorn.js.gz
 lope cat quick_start.html:bootconf.json                     # any block, by its id
+lope ls quick_start.html --spec                             # the notebook spec JSON: md5 per module, dependsOn/dependedBy
+lope ls notebooks/ --spec                                   # one spec per notebook under a directory
 lope unbundle quick_start.html qs/                          # a directory of files (qs/ must be new or empty)
 lope bundle qs/ -o qs.html                                  # and back
 lope help [command]                                         # also: lope version
 ```
 
-`ls` takes `--json`. Data goes to stdout; progress and errors go to stderr. Exit codes: 0 ok, 1 the
+`ls` takes `--json`. `ls --spec` prints the spec in the format of the sibling `.json` files in lopecode's
+`notebooks/`: title, bootconf, files, and per module its md5, files, `dependsOn` and `dependedBy`.
+Given a directory, it prints an array with one per `.html` under it that has a module, sorted by
+path. Data goes to stdout; progress and errors go to stderr. Exit codes: 0 ok, 1 the
 command failed, 2 the command line was wrong (the command's usage is printed).
 
 The design this comes from, with the commands still to build, is

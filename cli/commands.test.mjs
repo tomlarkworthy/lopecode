@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -221,4 +221,56 @@ test("large output through a slow pipe arrives whole", () => {
   const q = (s) => `'${s.replaceAll("'", "'\\''")}'`;
   const r = spawnSync("sh", ["-c", `${RUN.map(q).join(" ")} cat ${q(addr)} | (sleep 1; wc -c)`], { encoding: "utf8" });
   assert.equal(Number(r.stdout.trim()), whole);
+});
+
+// --spec is lope-reader.ts --compute-imports's output; on 2026-12-11 all 260 notebooks of lopecode and
+// lopebooks matched it byte for byte. These pin the parts that matter to its readers.
+test("ls --spec: the notebook spec, with md5 hashes and the import graph", async () => {
+  const { createHash } = await import("node:crypto");
+  const r = lope("ls", NB, "--spec");
+  assert.equal(r.status, 0, r.stderr);
+  const s = JSON.parse(r.stdout);
+  assert.deepEqual(Object.keys(s), ["notebook", "title", "bootconf", "files", "modules"]);
+  assert.equal(s.notebook, "@tomlarkworthy_exporter-3");
+  assert.equal(s.title, "@tomlarkworthy/exporter-3"); // the page opens with a comment that mentions <script id>
+  const e3 = s.modules["@tomlarkworthy/exporter-3"];
+  const src = lope("cat", `${NB}:@tomlarkworthy/exporter-3`).stdout;
+  assert.equal(e3.hash, createHash("md5").update(src.trim()).digest("hex"));
+  assert.ok(e3.dependsOn.includes("@tomlarkworthy/observablejs-toolchain"));
+  for (const [id, m] of Object.entries(s.modules))
+    for (const d of m.dependsOn ?? []) if (s.modules[d]) assert.ok(s.modules[d].dependedBy.includes(id), `${d} dependedBy ${id}`);
+});
+test("ls <dir> --spec: one spec per notebook under it, sorted by path; pages with no module left out", () => {
+  const t = mkdtempSync(join(tmpdir(), "lope-spec-"));
+  try {
+    mkdirSync(join(t, "sub"));
+    writeFileSync(join(t, "sub", "b.html"), readFileSync(NB));
+    writeFileSync(join(t, "a.html"), readFileSync(NB));
+    writeFileSync(join(t, "plain.html"), "<!DOCTYPE html><title>x</title><p>no modules</p>");
+    const r = lope("ls", t, "--spec");
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout).map(s => s.notebook), ["a", "b"]);
+  } finally { rmSync(t, { recursive: true }); }
+});
+test("ls --spec with --json: exit 2", () => assert.equal(lope("ls", NB, "--spec", "--json").status, 2));
+test("ls --spec on a module address: exit 2, names the notebook", () => {
+  const r = lope("ls", `${NB}:@tomlarkworthy/exporter-3`, "--spec");
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /takes a notebook or a directory/);
+});
+test("ls --spec ends on a truncated file; an unreadable one is named on stderr and left out", () => {
+  const t = mkdtempSync(join(tmpdir(), "lope-spec-"));
+  try {
+    // ends inside a closing tag: the first scanner restarted from the top here and never ended
+    writeFileSync(join(t, "trunc.html"), '<title>t</title><script id="@a/b" data-mime="application/javascript">x</script');
+    const one = spawnSync(RUN[0], [...RUN.slice(1), "ls", join(t, "trunc.html"), "--spec"], { encoding: "utf8", timeout: 15000 });
+    assert.equal(one.status, 0, one.stderr);
+    assert.deepEqual(Object.keys(JSON.parse(one.stdout).modules), ["@a/b"]);
+    writeFileSync(join(t, "locked.html"), readFileSync(NB));
+    chmodSync(join(t, "locked.html"), 0);
+    const r = spawnSync(RUN[0], [...RUN.slice(1), "ls", t, "--spec"], { encoding: "utf8", timeout: 15000, maxBuffer: 1 << 28 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout).map(s => s.notebook), ["trunc"]);
+    assert.match(r.stderr, /skipped .*locked\.html/);
+  } finally { rmSync(t, { recursive: true, force: true }); }
 });

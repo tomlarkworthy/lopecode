@@ -244,12 +244,81 @@ async (notebook, id) => {
   return { cells, imports };
 }
 )};
+const _spec = function _spec(extractModuleInfo,lopeHost){return(
+// The notebook spec a notebook's committed sibling .json holds (lopecode-dev's lope-reader.ts
+// --compute-imports writes the same bytes): {notebook, title, bootconf, files, modules: {id: {hash, files?, dependsOn?,
+// dependedBy?}}}. Its rules are kept, quirks included (any <script id>, trimmed text, every <title>
+// joined), because the spec files and lope-sync.ts compare against that output.
+(name, html) => {
+  const scripts = [], outside = [];
+  const lower = html.toLowerCase(), open = /<script[\s>]|<!--/gi;
+  let i = 0;
+  for (;;) {
+    open.lastIndex = i;
+    const m = open.exec(html);
+    if (!m) { outside.push(html.slice(i)); break; }
+    outside.push(html.slice(i, m.index));
+    // a comment is skipped whole, as an HTML parser does: notebooks open with one that mentions <script id>
+    if (m[0] === "<!--") { const e = html.indexOf("-->", m.index + 4); if (e === -1) break; i = e + 3; continue; }
+    const gt = html.indexOf(">", m.index);
+    if (gt === -1) break;
+    const close = lower.indexOf("</scr" + "ipt", gt);
+    const opener = html.slice(m.index, gt + 1);
+    const attr = n => new RegExp(`\\s${ n }\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(opener)?.slice(1).find(v => v != null);
+    scripts.push({ attr, text: html.slice(gt + 1, close === -1 ? html.length : close) });
+    const end = close === -1 ? -1 : html.indexOf(">", close);
+    if (end === -1) break; // a truncated file: no closer, or one with no ">"
+    i = end + 1;
+  }
+  const ent = s => s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (_, e) =>
+    e[0] === "#" ? String.fromCodePoint(e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : Number(e.slice(1)))
+    : { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " }[e.toLowerCase()]);
+  const title = outside.join("").match(/<title[^>]*>[\s\S]*?<\/title>/gi)?.map(t => ent(t.replace(/^<title[^>]*>|<\/title>$/gi, ""))).join("").trim() ?? "";
+  let bootconf = null;
+  const conf = scripts.filter(s => s.attr("id") === "bootconf.json").at(-1);
+  if (conf) try { bootconf = JSON.parse(conf.text.trim()); } catch {}
+  const modules = new Map(), files = [];
+  for (const s of scripts) {
+    const id = s.attr("id") == null ? undefined : ent(s.attr("id"));
+    const content = s.text.trim();
+    if (id == null || !content) continue;
+    const mime = s.attr("data-mime"), type = s.attr("type");
+    const isJs = mime === "application/javascript" || type === "lope-module";
+    if (isJs) modules.set(id, content);
+    else if (type === "lope-file" || (s.attr("data-encoding") === "base64" && !isJs))
+      files.push({ name: s.attr("file") || id, module: s.attr("module") || /^(@[^/]+\/[^/]+)\//.exec(id)?.[1] });
+    else if (id.startsWith("@") && !mime) modules.set(id, content);
+    else if (id.startsWith("file://")) files.push({ name: id.replace("file://", "") });
+  }
+  const out = {};
+  for (const [id, content] of modules) {
+    const entry = { hash: lopeHost.md5(content) };
+    const own = files.filter(f => f.module === id).map(f => f.name.startsWith(id + "/") ? f.name.slice(id.length + 1) : f.name);
+    if (own.length) entry.files = own;
+    const deps = [];
+    for (const m of content.matchAll(/main\.define\("module [^"]+",\s*([^\n]+?)\);/g)) {
+      const info = extractModuleInfo(m[1].trim()) ?? {};
+      const key = info.namespace && info.notebook ? `@${ info.namespace }/${ info.notebook }`
+        : info.id ? (info.version ? `d/${ info.id }@${ info.version }` : `d/${ info.id }`) : null;
+      if (key && !deps.includes(key)) deps.push(key);
+    }
+    if (deps.length) entry.dependsOn = deps;
+    out[id] = entry;
+  }
+  for (const [id, entry] of Object.entries(out)) {
+    const by = Object.entries(out).filter(([, e]) => e.dependsOn?.includes(id)).map(([k]) => k);
+    if (by.length) entry.dependedBy = [...new Set(by)].sort();
+  }
+  return { notebook: name, title, bootconf, files: files.filter(f => !f.module).map(f => f.name), modules: out };
+}
+)};
 const _usage = function _usage(VERSION){return(
 `lope ${ VERSION }: work with lopecode notebooks from the command line
 
 usage: lope <command> [args]
 
   ls <addr> [--json]            what a notebook or module contains
+  ls <nb.html|dir> --spec       the notebook spec JSON: md5 per module, imports both ways; one per notebook in a dir
   cat <addr> [-o path]          print a module, a cell, a file or a block
   unbundle <nb.html> [dir]      write a notebook as a directory of files
   bundle <dir> [-o nb.html]     write a directory back as a notebook
@@ -259,7 +328,7 @@ usage: lope <command> [args]
 <addr> is nb.html, nb.html:@user/module, nb.html:@user/module#cell,
 nb.html:@user/module/file.csv, or nb.html:<any block id>, e.g. nb.html:bootconf.json`
 )};
-const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,moduleCells,scanBlocks,blockKinds,unbundle,bundleDir,lopeHost){return(
+const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,moduleCells,scanBlocks,blockKinds,unbundle,bundleDir,spec,lopeHost){return(
 (() => {
   const fs = lopeHost.fs;
   const kb = n => n < 1024 ? `${ n } B` : n < 1048576 ? `${ (n / 1024).toFixed(1) } KB` : `${ (n / 1048576).toFixed(1) } MB`;
@@ -276,11 +345,27 @@ const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,mod
   const inside = p => !p.startsWith("/") && !p.split("/").includes("..");
   const cmds = {
     ls: {
-      args: "<addr> [--json]",
-      help: "List a notebook's modules (with their files), what boots and the layout; or a module's cells and imports.",
+      args: "<addr> [--json] | <nb.html|dir> --spec",
+      help: "List a notebook's modules (with their files), what boots and the layout; or a module's cells and imports.\n--spec prints the notebook spec, the format of the sibling .json files in lopecode's notebooks/: title, bootconf, files, and per module its md5 hash, files, dependsOn and dependedBy. Given a directory, an array of them for every .html under it that has a module, sorted by path; a file that cannot be read is named on stderr and left out.",
       async run(args) {
         const json = has(args, "--json");
+        const asSpec = has(args, "--spec");
         if (args.length !== 1) return null;
+        if (asSpec) {
+          if (json) return { code: 2, err: "lope ls: --spec and --json are two formats; give one" };
+          if (parseAddress(args[0]).id) return { code: 2, err: `lope ls: --spec takes a notebook or a directory, not an address inside one: lope ls ${ parseAddress(args[0]).notebook } --spec` };
+          const base = p => p.split("/").pop().replace(/\.html$/, "");
+          let paths = null;
+          try { paths = fs.list(args[0]); } catch {}
+          if (!paths) return JSON.stringify(spec(base(args[0]), read(args[0])), null, 2);
+          const dir = args[0].replace(/\/$/, "");
+          const specs = [], skipped = [];
+          for (const p of paths.filter(p => p.endsWith(".html")).sort()) {
+            try { const s = spec(base(p), fs.readText(`${ dir }/${ p }`)); if (Object.keys(s.modules).length) specs.push(s); }
+            catch (e) { skipped.push(`lope: skipped ${ dir }/${ p }: ${ e.message }`); }
+          }
+          return { out: JSON.stringify(specs, null, 2), err: skipped.join("\n") || undefined };
+        }
         const a = parseAddress(args[0]);
         const html = read(a.notebook);
         if (!a.id) {
@@ -410,10 +495,13 @@ export default function define(runtime, observer) {
   $def("_blockKinds", "blockKinds", [], _blockKinds);
   $def("_notebookInfo", "notebookInfo", ["scanBlocks","blockKinds"], _notebookInfo);
   $def("_moduleCells", "moduleCells", ["lopeHost"], _moduleCells);
+  $def("_spec", "spec", ["extractModuleInfo","lopeHost"], _spec);
   $def("_usage", "usage", ["VERSION"], _usage);
-  $def("_commands", "commands", ["VERSION","usage","parseAddress","notebookInfo","moduleCells","scanBlocks","blockKinds","unbundle","bundleDir","lopeHost"], _commands);
+  $def("_commands", "commands", ["VERSION","usage","parseAddress","notebookInfo","moduleCells","scanBlocks","blockKinds","unbundle","bundleDir","spec","lopeHost"], _commands);
   $def("_main", "main", ["argv","commands","usage"], _main);
   main.define("bundle", ["module @tomlarkworthy/exporter-3", "@variable"], (_, v) => v.import("bundle", _));
   main.define("diskDataUrl", ["module @tomlarkworthy/exporter-3", "@variable"], (_, v) => v.import("diskDataUrl", _));
+  main.define("module @tomlarkworthy/observablejs-toolchain", async () => runtime.module((await import("/@tomlarkworthy/observablejs-toolchain.js?v=4")).default));
+  main.define("extractModuleInfo", ["module @tomlarkworthy/observablejs-toolchain", "@variable"], (_, v) => v.import("extractModuleInfo", _));
   return main;
 }

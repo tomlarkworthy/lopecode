@@ -6,7 +6,7 @@ import * as nodeModule from "node:module";
 import { existsSync, readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { boot } from "../core.js";
-import { fs } from "../fs.js";
+import { fs, md5 } from "../fs.js";
 
 const NB = process.env.LOPE_CLI_NOTEBOOK ?? new URL("../lope-cli.html", import.meta.url);
 if (!process.env.LOPE_CLI_NOTEBOOK && !existsSync(NB)) {
@@ -33,6 +33,7 @@ await boot({
   argv: process.argv.slice(2),
   notebookHtml: readFileSync(NB, "utf8"),
   readText: fs.readText,
+  md5,
   fs,
   base64Decode: (s) => new Uint8Array(Buffer.from(s, "base64")),
   utf8Decode: (u8) => Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength).toString("utf8"),

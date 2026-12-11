@@ -1,7 +1,7 @@
 // Engine-neutral boot of a lopecode notebook as a CLI. An engine adapter supplies `host`:
 //   { argv, notebookHtml, readText(path), gunzip(u8) -> u8, print(s), printErr(s), exit(code),
 //     writeOut(u8), importId(key) -> Promise<namespace>, base64Decode?(s) -> u8, utf8Decode?(u8) -> s,
-//     fs?: { readText(p), readBytes(p) -> u8, write(p, string|u8) (makes parents), list(dir) -> relative file paths } }
+//     md5?(string) -> hex, fs?: { readText(p), readBytes(p) -> u8, write(p, string|u8) (makes parents), list(dir) -> relative file paths } }
 // importId must route through globalThis.__lope
 // and its module loader must call __lope.resolve(spec, parentKey) and __lope.source(key).
 import { blocks } from "./blocks.js";
@@ -75,6 +75,7 @@ export async function boot(host) {
   const { Runtime } = await host.importId(`lope-nb/${cli}/${runtimeId}`);
   const lopeHost = {
     fs: host.fs,
+    md5: host.md5,
     base64Decode: b64,
     utf8Encode: (str) => utf8.encode(str),
     async importFrom(path, id) {

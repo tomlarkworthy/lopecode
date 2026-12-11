@@ -27,8 +27,6 @@ or file, and `lope unbundle` / `lope bundle` turn a notebook into a directory of
 npx @lopecode/cli ls notebook.html      # Node 22.15+ or 23.5+; or: bunx --bun @lopecode/cli …
 ```
 
-Not yet on npm; until then run it from this repository, as [cli/README.md](cli/README.md) describes.
-
 ## Table of Contents
 
 ### Gallery

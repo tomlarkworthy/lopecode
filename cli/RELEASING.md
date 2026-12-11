@@ -16,19 +16,19 @@ the state before a release does not ship.
    The `publish` job checks that the tag matches `package.json` and publishes with provenance if
    that version is not on npm yet.
 
-## Before the first release (state on 2026-12-10)
+## Release log
 
-`cli/` and the exporter-3 change it needs were committed together in e8822df.
+- **0.1.0, 2026-12-11.** Tag `cli-v0.1.0` on 81115bd. The first attempt failed with a 403: the token
+  lacked "bypass 2FA", which a token needs to publish from CI for an account with 2FA. Re-run
+  (run 48723335291, attempt 2) published at 06:38:30Z with provenance. npm warns that bypass-2FA
+  tokens are being restricted for publishing; trusted publishing from this workflow is the
+  replacement (the job already has `id-token: write`). The token expires; renew it before a
+  release fails on auth.
 
+## Checking a release from a machine with a registry filter
 
-- **`NPM_TOKEN` and license: done 2026-12-11.** `NPM_TOKEN` set on this repository (a granular
-  token with write on `@lopecode`; it expires, so renew it before a release fails on auth). License
-  ISC, in `cli/LICENSE`, which also names the third-party licenses of the code in `lope-cli.html`.
-  After the first publish, npm trusted publishing from this workflow can replace the token; the job
-  already has `id-token: write`.
-- **The test job passes on GitHub; the publish job has not run.** First run 2026-12-10 on e8822df
-  (run 48663645677): Node 22.15.0 and 24, the Bun adapter, and an install of the packed tarball, on
-  ubuntu-latest. Before that, a reviewer installed the packed tarball from a local registry with
-  `npx`, `bunx`, `bunx --bun` and `npm i -g`, and each ran `lope`.
-- After the release, remove the "Not yet on npm" sentence from the "Command line" section of
-  `../README.md`.
+On a machine running Aikido Device Protection, a package published in the last day or so looks
+missing: `npm view` lists no versions, `npx` fails with `ETARGET`, and the tarball URL returns
+`403 Install blocked by Aikido Device Protection … published too recently to be vetted`. Check the
+release from elsewhere (CI, or `https://registry.npmjs.org/@lopecode/cli` from another network).
+A `bunx` that still works there may be running a cached install from `$TMPDIR/bunx-*-@lopecode/`.

@@ -32,7 +32,8 @@ the state before a release does not ship.
   by the test "large output through a slow pipe arrives whole", which fails on the old adapter
   (65536 against 233108), and CI now runs all command tests under Bun (`npm run test:bun`), not one
   `ls`. 0.1.0 under `bunx --bun` has the bug; under Node it does not. Also new: `ls --spec`, the
-  notebook spec of lope-reader.ts `--compute-imports` (and its `--manifest` for a directory).
+  notebook spec of lope-reader.ts `--compute-imports` (and its `--manifest` for a directory). Tag
+  `cli-v0.1.1` on bee9755; run 48758311728 published at 09:54:21Z with provenance on the first attempt.
 
 ## Checking a release from a machine with a registry filter
 

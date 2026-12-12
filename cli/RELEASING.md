@@ -35,6 +35,10 @@ the state before a release does not ship.
   notebook spec of lope-reader.ts `--compute-imports` (and its `--manifest` for a directory). Tag
   `cli-v0.1.1` on bee9755; run 48758311728 published at 09:54:21Z with provenance on the first attempt.
 
+- **0.2.0, 2026-12-12.** New: `lope test`. The package gets its first dependencies, `happy-dom` and
+  `fake-indexeddb`, both pinned. A new happy-dom needs `test-command.test.mjs` run against it: three of
+  the capabilities patch its internals, and each has a test that fails when its patch does nothing.
+
 ## Checking a release from a machine with a registry filter
 
 On a machine running Aikido Device Protection, a package published in the last day or so looks

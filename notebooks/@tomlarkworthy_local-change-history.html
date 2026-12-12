@@ -1033,18 +1033,17 @@ Changes are saved to a IndexDB filesystem (lightning-fs) in a git repository (is
 
 Layout
  - one IndexDB filesystem (lopecode_history)
- - one repository per _notebook_
- - one branch per host \`url\` (e.g. a blob:// in the case of tab forks)
+ - one repository per page address (\`/drafts/<address>\`), holding one branch of the same name
  - one subdirectory per module
  - one file per variable, contents is the \`_definition\`
 
-So, everytime you fork a notebook into a new tab, you create a new host url (branch) and a new history branch.
+A copy at another address starts with an empty history. Histories once stored per notebook title are moved to the address on load.
 
 ~~~
-lopecode-js
-   - repo: notebook1
-      branch: blob://984i4opipoi
-        dir: /modules/<module>
+lopecode_history
+   - repo: /drafts/https___example_com_r_notebook1
+      branch: https___example_com_r_notebook1
+        dir: /<module>
                 - <pid>.js:  (cell definition)
                 - <pid>.json (cell metadata: name and inputs)
   
@@ -1057,7 +1056,7 @@ Git is quite slow to lookup file changes within a commit, so each commit message
 
 We avoid "checkouts" and other staging concepts because the filesystem is shared across tabs and can therefore clash. 
 
-Two tabs will work on different branches, but they share a IndexDB filesystem, therefore each other's histories are visible.
+Pages of one origin share a IndexDB filesystem, therefore each other's histories are visible.
 `
 )};
 const _j5krmo = function _9(md){return(
@@ -1675,7 +1674,7 @@ const _uyuv0r = function _ensure_repo(known_repos,ensure_dir,git,fs)
     known_repos.add(repo);
   };
 };
-const _1d8rexx = function _ensure_branch(ensure_repo,listBranches,git,fs){return(
+const _1d8rexx = function _ensure_branch(ensure_repo,listBranches){return(
 async ({repo, branch, create = true} = {}) => {
   if (!repo)
     throw new Error('ensure_branch: repo is required');
@@ -1686,25 +1685,9 @@ async ({repo, branch, create = true} = {}) => {
     defaultBranch: branch
   });
   const branches = await listBranches({ repo });
-  const hasBranch = branches.includes(branch);
-  if (!hasBranch && create) {
-    try {
-      await git.branch({
-        fs,
-        dir: repo,
-        ref: 'refs/heads/' + branch,
-        checkout: false
-      });
-    } catch (err) {
-      if (err.toString().includes('it already exists'))
-        return true;
-      throw err;
-    }
-    return true;
-  }
-  if (!hasBranch)
-    return false;
-  return true;
+  // a missing branch is left for the first commit to create: git.branch would start it from HEAD,
+  // which is another page's history, or the history that was just cleared
+  return create || branches.includes(branch);
 }
 )};
 const _nind58 = async function _git_repo_layout(config,fs)
@@ -2196,15 +2179,156 @@ const _41vg0h = function _rewindToTime(history,applyHistoryState)
 const _1rfq6xd = function _52(md){return(
 md`## State`
 )};
-const _lh9ssh = async function _config(notebook_title,ensure_branch)
+const _lh9ssh = async function _config(ensure_branch,adoptLegacyDrafts)
 {
   const url = new URL(document.baseURI);
+  const address = (url.origin + url.pathname).replace(/[.:/]/g, '_');
+  // keyed by address only: notebook_title follows module load order, so it can differ between loads.
+  // Two segments, because parseGitPath reads the module from the third.
   const config = {
-    repo: '/' + notebook_title,
-    branch: (url.origin + url.pathname).replace(/[.:/]/g, '_')
+    repo: '/drafts/' + address,
+    branch: address
   };
   await ensure_branch(config);
+  try {
+    await adoptLegacyDrafts(config);
+  } catch (err) {
+    console.warn('[local-change-history] older drafts were not moved; they are kept and retried on the next load', err);
+  }
   return config;
+};
+const _lchadp = function _adoptLegacyDrafts(fs,git,ensure_repo){return(
+async function adoptLegacyDrafts({repo, branch, root = ''} = {}) {
+  // history was once kept in /<notebook title>, one branch per address: join this address's branches into repo
+  const dirs = async path => {
+    const out = [];
+    for (const name of await fs.readdir(path || '/').catch(() => [])) {
+      const child = `${ path }/${ name }`;
+      const stat = await fs.stat(child).catch(() => null);
+      if (stat?.type === 'dir' && name !== '.git')
+        out.push(child);
+    }
+    return out;
+  };
+  const run = async () => {
+    const home = repo.slice(0, repo.lastIndexOf('/') + 1);
+    const top = await dirs(root);
+    const candidates = [...top, ...(await Promise.all(top.map(dirs))).flat()].filter(dir => !repo.startsWith(dir + '/') && !dir.startsWith(home));
+    const ref = `refs/heads/${ branch }`;
+    const legacy = [];
+    for (const dir of candidates) {
+      const oid = await git.resolveRef({ fs, dir, ref }).catch(() => null);
+      if (oid)
+        legacy.push({ dir, oid });
+    }
+    if (!legacy.length)
+      return { adopted: 0 };
+    await ensure_repo({ repo, defaultBranch: branch });
+    const copied = new Set();
+    for (const {dir, oid} of legacy) {
+      let level = [oid];
+      while (level.length) {
+        const todo = [...new Set(level)].filter(o => !copied.has(o));
+        todo.forEach(o => copied.add(o));
+        level = (await Promise.all(todo.map(async o => {
+          const {type, object} = await git.readObject({ fs, dir, oid: o, format: 'content' });
+          await git.writeObject({ fs, dir: repo, type, object, format: 'content' });
+          if (type === 'commit') {
+            const {commit} = await git.readCommit({ fs, dir, oid: o });
+            return [commit.tree, ...commit.parent];
+          }
+          if (type === 'tree')
+            return (await git.readTree({ fs, dir, oid: o })).tree.map(e => e.oid);
+          return [];
+        }))).flat();
+      }
+    }
+    const current = await git.resolveRef({ fs, dir: repo, ref }).catch(() => null);
+    const tips = [...new Set([current, ...legacy.map(l => l.oid)].filter(Boolean))];
+    let head = tips[0];
+    if (tips.length > 1) {
+      const commits = await Promise.all(tips.map(oid => git.readCommit({ fs, dir: repo, oid })));
+      commits.sort((a, b) => a.commit.committer.timestamp - b.commit.committer.timestamp);
+      // every tip's files, or commit_changes would not record the deletion of a cell it cannot find here
+      const union = async (older, newer) => {
+        if (older === newer)
+          return older;
+        const read = async oid => (await git.readTree({ fs, dir: repo, oid })).tree;
+        const entries = new Map((await read(older)).map(e => [e.path, e]));
+        for (const e of await read(newer)) {
+          const was = entries.get(e.path);
+          entries.set(e.path, was?.type === 'tree' && e.type === 'tree' ? { ...e, oid: await union(was.oid, e.oid) } : e);
+        }
+        const tree = [...entries.values()].sort((a, b) => a.path < b.path ? -1 : 1);
+        return git.writeTree({ fs, dir: repo, tree });
+      };
+      let tree = commits[0].commit.tree;
+      for (const c of commits.slice(1))
+        tree = await union(tree, c.commit.tree);
+      const author = {
+        name: '-',
+        email: '-',
+        timestamp: Math.floor(Date.now() / 1000),
+        timezoneOffset: new Date().getTimezoneOffset()
+      };
+      head = await git.writeCommit({
+        fs,
+        dir: repo,
+        commit: {
+          tree,
+          parent: tips,
+          author,
+          committer: author,
+          message: JSON.stringify({ new: [], upd: [], del: [] })
+        }
+      });
+    }
+    await git.writeRef({ fs, dir: repo, ref, value: head, force: true });
+    await fs.flush();
+    // removed only once the copy is stored, or "Clear local history" would be undone by the next load
+    for (const {dir} of legacy)
+      await git.deleteRef({ fs, dir, ref });
+    return { adopted: legacy.length, commits: (await git.log({ fs, dir: repo, ref })).length };
+  };
+  return navigator.locks ? navigator.locks.request(`lopecode_history:${ repo }`, run) : run();
+}
+)};
+const _lchtst = async function _test_adoptLegacyDrafts(adoptLegacyDrafts,commit_changes,listCommits,git,fs)
+{
+  const root = '/lch_test_' + Math.random().toString(36).slice(2), branch = 'page', repo = `${ root }/drafts/page`;
+  const legacy = [`${ root }/@a/one`, `${ root }/@a/two`];
+  const change = (pid, _definition, op = 'upd') => ({ op, module: '@a/one', pid, _name: pid, _inputs: [], _definition });
+  const remove = async path => {
+    if ((await fs.stat(path)).type !== 'dir')
+      return fs.unlink(path);
+    for (const name of await fs.readdir(path))
+      await remove(`${ path }/${ name }`);
+    await fs.rmdir(path);
+  };
+  try {
+    await commit_changes({ repo: legacy[0], branch, change: change('_x', '() => 1') });
+    await commit_changes({ repo: legacy[1], branch, change: change('_y', '() => 2') });
+    await commit_changes({ repo: legacy[0], branch: 'other-page', change: change('_z', '() => 3') });
+    const first = await adoptLegacyDrafts({ repo, branch, root });
+    const text = (await listCommits({ repo, branch })).map(c => c.commit.message).join('\n');
+    if (first.adopted !== 2 || !text.includes('/_x.js') || !text.includes('/_y.js'))
+      throw new Error('both drafts should be joined: ' + JSON.stringify(first));
+    if (text.includes('/_z.js'))
+      throw new Error('another page\'s draft was taken');
+    for (const pid of ['_x', '_y']) {
+      const {summary} = await commit_changes({ repo, branch, change: change(pid, '', 'del') });
+      if (!summary.del.some(p => p.endsWith(`/${ pid }.js`)))
+        throw new Error('deleting a joined cell should be recorded: ' + pid);
+    }
+    const again = await adoptLegacyDrafts({ repo, branch, root });
+    await git.deleteRef({ fs, dir: repo, ref: `refs/heads/${ branch }` });
+    const cleared = await adoptLegacyDrafts({ repo, branch, root });
+    if (again.adopted !== 0 || cleared.adopted !== 0)
+      throw new Error('a moved draft should not come back');
+  } finally {
+    await remove(root);
+  }
+  return 'two old drafts joined, deletions recorded, another page\'s left alone, nothing returns after a clear';
 };
 const _qu2y2k = function _historyUtils(){return(
 {
@@ -2863,7 +2987,6 @@ export default function define(runtime, observer) {
   main.define("module @tomlarkworthy/isomorphic-git-1-30-1", async () => runtime.module((await import("/@tomlarkworthy/isomorphic-git-1-30-1.js?v=4")).default));  
   main.define("module @tomlarkworthy/jszip-3-10-1", async () => runtime.module((await import("/@tomlarkworthy/jszip-3-10-1.js?v=4")).default));  
   main.define("module @tomlarkworthy/module-map", async () => runtime.module((await import("/@tomlarkworthy/module-map.js?v=4")).default));  
-  main.define("module @tomlarkworthy/exporter-3", async () => runtime.module((await import("/@tomlarkworthy/exporter-3.js?v=4")).default));  
   $def("_1f8tza", null, ["md"], _1f8tza);  
   $def("_jueqgn", "viewof temporal", ["Inputs"], _jueqgn);  
   $def("_d0qi2e", "temporal", ["Generators","viewof temporal"], _d0qi2e);  
@@ -2901,7 +3024,7 @@ export default function define(runtime, observer) {
   $def("_7uwj8h", "ensure_dir", ["known_dirs","fs"], _7uwj8h);  
   $def("_1ccskir", "known_repos", ["fs"], _1ccskir);  
   $def("_uyuv0r", "ensure_repo", ["known_repos","ensure_dir","git","fs"], _uyuv0r);  
-  $def("_1d8rexx", "ensure_branch", ["ensure_repo","listBranches","git","fs"], _1d8rexx);  
+  $def("_1d8rexx", "ensure_branch", ["ensure_repo","listBranches"], _1d8rexx);  
   $def("_nind58", "git_repo_layout", ["config","fs"], _nind58);  
   $def("_1vysjyo", "setFileAndCommit", ["setFilesAndCommit"], _1vysjyo);  
   $def("_1c4d7y5", "setFilesAndCommit", ["ensure_branch","git","fs","ensure_dir"], _1c4d7y5);  
@@ -2919,7 +3042,9 @@ export default function define(runtime, observer) {
   $def("_1hhkam2", "revertVariables", ["getVariableByPersistentId","runtime","history","initial_state","realize","historyUtils"], _1hhkam2);  
   $def("_41vg0h", "rewindToTime", ["history","applyHistoryState"], _41vg0h);  
   $def("_1rfq6xd", null, ["md"], _1rfq6xd);  
-  $def("_lh9ssh", "config", ["notebook_title","ensure_branch"], _lh9ssh);  
+  $def("_lh9ssh", "config", ["ensure_branch","adoptLegacyDrafts"], _lh9ssh);  
+  $def("_lchadp", "adoptLegacyDrafts", ["fs","git","ensure_repo"], _lchadp);  
+  $def("_lchtst", "test_adoptLegacyDrafts", ["adoptLegacyDrafts","commit_changes","listCommits","git","fs"], _lchtst);  
   $def("_qu2y2k", "historyUtils", [], _qu2y2k);  
   $def("_5czkc4", "change_listener", ["runtime","viewof initial_state","persistentId","historyUtils","viewof module_load_time","read","onCodeChange","playback_suspend","identity","modules","viewof history","Event","invalidation"], _5czkc4);  
   $def("_1gmcocx", null, ["Inputs","history"], _1gmcocx);  
@@ -2961,7 +3086,6 @@ export default function define(runtime, observer) {
   main.define("http", ["module @tomlarkworthy/isomorphic-git-1-30-1", "@variable"], (_, v) => v.import("http", _));  
   main.define("JSZip", ["module @tomlarkworthy/jszip-3-10-1", "@variable"], (_, v) => v.import("JSZip", _));  
   main.define("moduleMap", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("moduleMap", _));  
-  main.define("notebook_title", ["module @tomlarkworthy/exporter-3", "@variable"], (_, v) => v.import("notebook_title", _));  
   $def("_sjnusq", "viewof playback", ["history","html","applyHistoryState","Event","invalidation"], _sjnusq);  
   $def("_x7pc8l", "playback", ["Generators","viewof playback"], _x7pc8l);  
   $def("_ncb8n9", "applyHistoryState", ["modules","playback_suspend","history","initial_state","getVariableByPersistentId","runtime","replay_pid_map","realize","tag","historyUtils"], _ncb8n9);  

@@ -1,8 +1,8 @@
 # lope: lopecode notebooks from the command line
 
 A lopecode notebook is one HTML file. `lope` lists what is inside one, prints any module, cell or
-file from it, and splits it into a directory of files and joins them back. It does not open a
-browser and does not run the notebook.
+file from it, splits it into a directory of files and joins them back, and runs its tests. It does
+not open a browser. Only `test` runs the notebook.
 
 ```sh
 npx @lopecode/cli ls notebook.html            # Node 22.15+ or 23.5+
@@ -23,6 +23,7 @@ lope ls quick_start.html --spec                             # the notebook spec 
 lope ls notebooks/ --spec                                   # one spec per notebook under a directory
 lope unbundle quick_start.html qs/                          # a directory of files (qs/ must be new or empty)
 lope bundle qs/ -o qs.html                                  # and back
+bunx --bun @lopecode/cli test quick_start.html              # run its test_* cells (needs Bun)
 lope help [command]                                         # also: lope version
 ```
 
@@ -30,7 +31,49 @@ lope help [command]                                         # also: lope version
 `notebooks/`: title, bootconf, files, and per module its md5, files, `dependsOn` and `dependedBy`.
 Given a directory, it prints an array with one per `.html` under it that has a module, sorted by
 path. Data goes to stdout; progress and errors go to stderr. Exit codes: 0 ok, 1 the
-command failed, 2 the command line was wrong (the command's usage is printed).
+command failed, 2 the command line was wrong (the command's usage is printed), 3 a test failed.
+
+## Running a notebook's tests
+
+A test is a cell whose name starts with `test_`. It passes when it has a value, fails when it throws,
+and is skipped when its value is `"skipped: <why>"`. `lope test` needs Bun; under Node it says so and
+exits 1.
+
+```sh
+lope test nb.html                             # every test in the modules that boot
+lope test nb.html:@user/mod                   # one module's
+lope test nb.html:@user/mod#test_x            # one cell
+lope test nb.html --filter parse              # tests with "parse" in the name
+lope test nb.html --boot @user/mod            # boot only this module and its imports
+lope test nb.html --hash '#view=…&ui_tests'   # location.hash, for suites that a hash flag turns on
+lope test nb.html --timeout 60000             # for each test; default 10000 ms
+lope test nb.html --report r.json             # a CTRF report (https://ctrf.io)
+lope test nb.html --baseline r.json           # what changed since; a regression exits 3
+lope test nb.html --setup setup.js            # run this between boot and the tests
+```
+
+It prints one line for each test that did not pass, then the versions and host capabilities in force,
+the times and the counts. `--json` prints the CTRF report instead. A test's time is from the end of boot
+to its outcome, not its own running time; a cell that settled during boot has 0.
+
+`--timeout` does not end a boot, a setup or a loop that never yields; give a CI job its own limit. The
+notebook's code runs with your user's permissions, with no browser sandbox around it.
+
+`--setup` is for a page that goes on loading after it boots, or whose tests wait on a control:
+
+```js
+export default async function (runtime, page) {   // page is the notebook's global object
+  const view = [...runtime._variables].find((v) => v._name === "viewof run_tests")._value;
+  view.value = true;
+  view.dispatchEvent(new page.Event("input", { bubbles: true }));
+}
+```
+
+The host is happy-dom, not a browser: there is no layout (every box is 0 × 0), and scripts in an iframe
+do not run. A test that needs either fails here and may pass in a browser.
+`headless/capabilities.js` adds eight things that a browser has and happy-dom or Bun lacks, such as
+`Worker` and animation frames. To check whether one of them causes a result, take it out with
+`--without <name>`; `--gc 20` brings out faults that depend on garbage collection.
 
 The design this comes from, with the commands still to build, is
 [COMMANDS.md](https://github.com/tomlarkworthy/lopecode-dev/blob/main/tools/lope-cli/COMMANDS.md) in lopecode-dev. The comparison of wrappers (Node, compiled Bun,
@@ -41,14 +84,16 @@ QuickJS) is [tools/lope-cli/README.md](https://github.com/tomlarkworthy/lopecode
 From the root of this repository:
 
 ```sh
+(cd cli && npm ci)              # happy-dom and fake-indexeddb, for lope test
 node cli/build.mjs              # writes cli/lope-cli.html (git-ignored); again after editing lope-cli.js
 node cli/bin/lope.mjs …         # Node; bun cli/bin/lope.mjs … runs the Bun adapter
-cd cli && npm test              # commands.test.mjs, then roundtrip.mjs over every notebook in notebooks/
+cd cli && npm test              # commands.test.mjs, test-command.test.mjs (needs Bun), then roundtrip.mjs over every notebook in notebooks/
 cd cli && npm run compile       # dist/lope, one 62 MB executable with Bun and the notebook inside (ad-hoc signed on macOS)
 node cli/roundtrip.mjs ../lopebooks/notebooks/*.html   # the lopebooks run below; lopebooks is a sibling checkout in lopecode-dev
 ```
 
-In lopecode-dev, `tools/lope …` runs this directory's CLI and rebuilds `lope-cli.html` first when
+In lopecode-dev, leave out `npm ci`: its root `node_modules` has both packages, and tools there patch that
+copy of happy-dom. `tools/lope …` runs this directory's CLI and rebuilds `lope-cli.html` first when
 `lope-cli.js`, `build.mjs` or the exporter-3 notebook is newer.
 
 Node versions, measured 2026-12-10 by running `lope ls`: 22.15.0 and 23.5.0 work; 20.19.0,
@@ -66,13 +111,15 @@ killed by macOS with exit 137; `npm run compile` signs it.
 ## Publishing
 
 `.github/workflows/cli.yml` tests every change to `cli/` or to the exporter-3 notebook on Node
-22.15.0 and 24, with Bun, and by installing the packed tarball. On a `cli-v*` tag it publishes
+22.15.0 and 24, with Bun, and by installing the packed tarball and running `ls` and `test` from it. On a `cli-v*` tag it publishes
 `@lopecode/cli` to npm if that version is not there yet. The steps are in
 [RELEASING.md](RELEASING.md), which is not part of the package.
 
 The package holds `bin/lope.mjs` (Bun adapter under Bun, Node adapter otherwise), `adapters/`,
-`core.js`, `blocks.js`, `fs.js`, the module source `lope-cli.js`, and `lope-cli.html`, which
-`prepack` builds from `notebooks/@tomlarkworthy_exporter-3.html`: 1.4 MB packed, 3.0 MB unpacked.
+`headless/`, `core.js`, `blocks.js`, `fs.js`, the module source `lope-cli.js`, and `lope-cli.html`, which
+`prepack` builds from `notebooks/@tomlarkworthy_exporter-3.html`: 1.5 MB packed, 3.1 MB unpacked
+(0.2.0). It depends on `happy-dom` and `fake-indexeddb`, which only `test` loads; with them an install is
+24 MB. happy-dom is pinned to one version because `headless/capabilities.js` patches its internals.
 
 ## What it is
 
@@ -99,6 +146,12 @@ Exporter-3 was changed for this on 2026-12-10, in both canonical notebooks:
   now calls it with specs from the live runtime.
 - **`lopemodule`** takes a file as `{bytes, mime}` as well as by URL, so it needs no `fetch`.
 - **Two tests** cover it: `test_bundle_needs_no_runtime` and `test_lopemodule_bytes_match_fetch`.
+
+`test` is the one command that runs the notebook it is given. `headless/host.js` starts
+`headless/run-tests.js` in a process of its own, because `core.js` replaces `Blob`, `Response`, `fetch`
+and `URL.createObjectURL`, and a notebook under test needs the real ones. That process boots the
+notebook with `headless/load-notebook.js`, runs the cells and writes the outcomes to a file; the
+`test` entry of the `commands` cell makes the report from them.
 
 ## The unbundled directory
 
@@ -224,5 +277,6 @@ What `bundle` takes from the directory:
   `reactive-reflective-testing.html` gave the same `lope-browser-runner.ts --list-cells` output as the
   original: 1,179 lines (run by the first fresh-context reviewer, 2026-12-10).
 - **QuickJS** is not set up here; `tools/lope-cli/` in lopecode-dev has it for the prototype.
+- **`test --on browser`**, the same selection in Chromium, and `test` under Node.
 - **The rest of the plan** (`new`, `add`, `meta`, `open`, `publish`, the registry, completion) is not
   built.

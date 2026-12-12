@@ -142,7 +142,7 @@ async dir => {
 }
 )};
 const _VERSION = function _VERSION(){return(
-"0.1.1"
+"0.2.0"
 )};
 const _parseAddress = function _parseAddress(){return(
 // nb.html | nb.html:@user/mod | nb.html:@user/mod#cell | nb.html:@user/mod/file.csv | nb.html:d/… | nb.html:'any id'
@@ -322,13 +322,53 @@ usage: lope <command> [args]
   cat <addr> [-o path]          print a module, a cell, a file or a block
   unbundle <nb.html> [dir]      write a notebook as a directory of files
   bundle <dir> [-o nb.html]     write a directory back as a notebook
+  test <addr> [--filter s] …    run the test_* cells, without a browser (needs Bun)
   help [command]                this text, or one command's
   version                       print the version
 
 <addr> is nb.html, nb.html:@user/module, nb.html:@user/module#cell,
 nb.html:@user/module/file.csv, or nb.html:<any block id>, e.g. nb.html:bootconf.json`
 )};
-const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,moduleCells,scanBlocks,blockKinds,unbundle,bundleDir,spec,lopeHost){return(
+const _testReport = function _testReport(VERSION){return(
+// A test run as a CTRF report (https://ctrf.io, the format of lopecode-dev's lope-tests.ts), and what
+// changed against an earlier one. CTRF has no timeout status: it is "failed", with lopecodeState "timeout".
+({
+  ctrf: (notebook, run, { start, stop }) => {
+    const count = s => run.results.filter(r => r.state === s).length;
+    return {
+      reportFormat: "CTRF", specVersion: "0.0.0", timestamp: new Date(start).toISOString(), generatedBy: "lope",
+      results: {
+        tool: { name: "lope", version: VERSION },
+        summary: { tests: run.results.length, passed: count("passed"), failed: count("failed") + count("timeout"), skipped: count("skipped"), pending: 0, other: 0, start, stop },
+        tests: run.results.map(r => ({
+          name: r.name, status: r.state === "timeout" ? "failed" : r.state, duration: r.ms, suite: r.module,
+          ...(r.detail ? { message: r.detail } : {}), extra: { lopecodeState: r.state }
+        })),
+        extra: { lopecode: { notebook, engine: run.engine, dom: run.dom, capabilities: run.capabilities, bootMs: run.bootMs, setupMs: run.setupMs, testsMs: run.testsMs, unnamed: run.unnamed } }
+      }
+    };
+  },
+  // a name can occur twice in a module: it passed when every cell of that name did
+  compare: (before, now) => {
+    const index = report => {
+      const m = new Map();
+      for (const t of report.results.tests) { const k = `${ t.suite }#${ t.name }`; m.set(k, [...m.get(k) ?? [], t.status]); }
+      return m;
+    };
+    const a = index(before), b = index(now), passed = s => s.every(x => x === "passed");
+    const out = { regressed: [], silenced: [], recovered: [], added: [], removed: [] };
+    for (const [k, s] of a) {
+      const n = b.get(k);
+      if (!n) out.removed.push(k);
+      else if (passed(s) && !passed(n)) (n.includes("failed") ? out.regressed : out.silenced).push(k);
+      else if (!passed(s) && passed(n)) out.recovered.push(k);
+    }
+    for (const k of b.keys()) if (!a.has(k)) out.added.push(k);
+    return out;
+  }
+})
+)};
+const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,moduleCells,scanBlocks,blockKinds,unbundle,bundleDir,spec,testReport,lopeHost){return(
 (() => {
   const fs = lopeHost.fs;
   const kb = n => n < 1024 ? `${ n } B` : n < 1048576 ? `${ (n / 1024).toFixed(1) } KB` : `${ (n / 1048576).toFixed(1) } MB`;
@@ -453,6 +493,84 @@ const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,mod
         return { err: `${ out }: ${ html.length } chars` };
       }
     },
+    test: {
+      args: "<addr> [--filter s] [--hash h] [--boot @a,@b] [--setup file.js] [--timeout ms] [--report f] [--baseline f] [--json] [--without c,…] [--gc ms] [--verbose]",
+      help: `Run the test_* cells of a notebook, of one module (nb.html:@user/mod) or one cell (nb.html:@user/mod#test_x), without a browser. Needs Bun.
+A test passes when its cell has a value, fails when it throws, and is skipped when the value is "skipped: <why>". Its latest outcome counts.
+The time of a test is from the end of boot and setup to its outcome, so it is 0 for a cell that settled during boot.
+
+  --filter s        only tests whose name contains s
+  --hash h          location.hash, e.g. to arm suites that a hash flag turns on; default: the notebook's layout
+  --boot @a,@b      boot only these modules and what they import, in place of the notebook's list
+  --setup file.js   a module whose default export, async (runtime, page) => …, is awaited after boot and before
+                    the tests: to wait for work a page goes on with after it loads, or to set a view. page is its
+                    global object. If it throws, no test runs
+  --timeout ms      for each test, from the end of boot and setup (default 10000). It does not end a boot, a
+                    setup or a loop that never yields
+  --report f        write a CTRF JSON report
+  --baseline f      list what changed against an earlier report; a test that stopped passing is a
+                    failure, one that is gone is only named
+  --json            print the CTRF report, not the text
+  --without c,…     remove a capability of the host, as a control (the summary lists them)
+  --gc ms           a full garbage collection every ms, to bring out faults that depend on it
+  --verbose         the notebook's console and the host's log, on stderr
+
+Exit code 3 when a test failed or timed out, or --baseline found a regression.`,
+      async run(args) {
+        const opt = { timeout: 10000, gc: 0, without: [], verbose: false };
+        const bad = m => ({ code: 2, err: `lope test: ${ m }` });
+        const list = s => s.split(",").filter(Boolean);
+        const rest = [];
+        for (let i = 0; i < args.length; i++) {
+          const a = args[i];
+          if (!a.startsWith("--")) { rest.push(a); continue; }
+          const name = a.slice(2);
+          if (name === "json" || name === "verbose") { opt[name] = true; continue; }
+          if (!["filter", "hash", "boot", "setup", "timeout", "report", "baseline", "without", "gc"].includes(name)) return bad(`no option ${ a }`);
+          const v = args[++i];
+          if (v === undefined || v === "") return bad(`${ a } needs a value`);
+          if (name === "timeout" || name === "gc") { opt[name] = Number(v); if (!(opt[name] > 0)) return bad(`${ a } takes milliseconds, not ${ v }`); }
+          else if (name === "boot") opt.boot = list(v);
+          else if (name === "without") opt.without.push(...list(v));
+          else opt[name] = v;
+        }
+        if (rest.length !== 1) return null;
+        const { report, baseline, json, ...config } = opt;
+        const { notebook, id, cell } = parseAddress(rest[0]);
+        const modules = notebookInfo(read(notebook)).modules.map(m => m.id);
+        for (const m of [...id ? [id] : [], ...config.boot ?? []]) if (!modules.includes(m)) throw new Error(`${ notebook } has no module ${ m }`);
+        // before the run, which can take minutes
+        let before;
+        if (baseline) {
+          try { before = JSON.parse(read(baseline)); } catch (e) { throw new Error(`${ baseline }: ${ e.message }`); }
+          if (!Array.isArray(before?.results?.tests)) throw new Error(`${ baseline } is not a CTRF report`);
+        }
+        const start = Date.now();
+        const run = await lopeHost.runTests({ notebook, module: id, cell, ...config });
+        if (run.error) return { code: run.code, err: `lope test: ${ run.error }` };
+        const ctrf = testReport.ctrf(notebook, run, { start, stop: Date.now() });
+        const change = before && testReport.compare(before, ctrf);
+        if (change) ctrf.results.extra.lopecode.baseline = { file: baseline, ...change };
+        if (report) fs.write(report, JSON.stringify(ctrf, null, 2));
+        const failed = run.results.some(r => r.state === "failed" || r.state === "timeout") || !!change && change.regressed.length + change.silenced.length > 0;
+        const code = failed ? 3 : 0;
+        if (json) return { out: JSON.stringify(ctrf, null, 2), code };
+        const s = ms => `${ (ms / 1000).toFixed(1) } s`;
+        const n = state => run.results.filter(r => r.state === state).length;
+        const TAG = { failed: "FAIL", timeout: "TIMEOUT", skipped: "SKIP" };
+        const lines = run.results.filter(r => r.state !== "passed").map(r => `${ TAG[r.state] } ${ r.module }#${ r.name } (${ s(r.ms) })${ r.detail ? `: ${ r.detail.replace(/\s+/g, " ").slice(0, 240) }` : "" }`);
+        if (change) {
+          const NAMES = { regressed: "regressed", silenced: "now skipped", recovered: "now passing", added: "new", removed: "gone" };
+          lines.push(`against ${ baseline }: ${ Object.entries(NAMES).map(([k, l]) => `${ change[k].length } ${ l }`).join(", ") }`);
+          for (const k of ["regressed", "silenced", "recovered", "removed"]) for (const t of change[k]) lines.push(`  ${ NAMES[k] }: ${ t }`);
+        }
+        lines.push(`lope ${ VERSION }, ${ run.engine }, ${ run.dom }; host capabilities: ${ run.capabilities.join(", ") || "none" }${ config.without.length ? `; removed: ${ config.without.join(", ") }` : "" }`);
+        if (run.unnamed) lines.push(`not run: ${ run.unnamed } test cells in modules that the notebook makes while it runs`);
+        lines.push(`boot ${ s(run.bootMs) }${ config.setup ? `, setup ${ s(run.setupMs) }` : "" }, tests ${ s(run.testsMs) }`);
+        lines.push(`${ n("passed") } passed, ${ n("failed") } failed, ${ n("timeout") } timed out, ${ n("skipped") } skipped`);
+        return { out: lines.join("\n"), code };
+      }
+    },
     version: { args: "", help: "Print the version.", async run(args) { return args.length ? null : VERSION; } },
     help: {
       args: "[command]",
@@ -496,8 +614,9 @@ export default function define(runtime, observer) {
   $def("_notebookInfo", "notebookInfo", ["scanBlocks","blockKinds"], _notebookInfo);
   $def("_moduleCells", "moduleCells", ["lopeHost"], _moduleCells);
   $def("_spec", "spec", ["extractModuleInfo","lopeHost"], _spec);
+  $def("_testReport", "testReport", ["VERSION"], _testReport);
   $def("_usage", "usage", ["VERSION"], _usage);
-  $def("_commands", "commands", ["VERSION","usage","parseAddress","notebookInfo","moduleCells","scanBlocks","blockKinds","unbundle","bundleDir","spec","lopeHost"], _commands);
+  $def("_commands", "commands", ["VERSION","usage","parseAddress","notebookInfo","moduleCells","scanBlocks","blockKinds","unbundle","bundleDir","spec","testReport","lopeHost"], _commands);
   $def("_main", "main", ["argv","commands","usage"], _main);
   main.define("bundle", ["module @tomlarkworthy/exporter-3", "@variable"], (_, v) => v.import("bundle", _));
   main.define("diskDataUrl", ["module @tomlarkworthy/exporter-3", "@variable"], (_, v) => v.import("diskDataUrl", _));

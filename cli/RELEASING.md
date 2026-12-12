@@ -38,7 +38,9 @@ the state before a release does not ship.
 - **0.2.0, 2026-12-12.** New: `lope test`. The package gets its first dependencies, `happy-dom` and
   `fake-indexeddb`, both pinned. A new happy-dom needs `test-command.test.mjs` run against it: three of
   the capabilities patch its internals, and each has a test that fails when its patch does nothing. Tag
-  `cli-v0.2.0` on 693ddc3; run 49003487412 published at 17:25:43Z with provenance on the first attempt.
+  `cli-v0.2.0` on 693ddc3; run 49003487412 sent it at 17:25:43Z and npm made it public at 17:30:52Z. Until then the
+  registry gives 404 for the version, and a second run of the job ends in `E409 Cannot publish over previously
+  staged version`, which is why attempt 2 of that run is red. Wait; do not re-run.
 
 ## Checking a release from a machine with a registry filter
 

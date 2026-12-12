@@ -62,14 +62,14 @@ const cells = [...rt._variables].filter((v) => typeof v._name === "string" && v.
 const tests = cells.filter((v) => moduleOf(v) !== null);
 if (!tests.length) {
   if (opt.module && ![...nameOf.values()].includes(opt.module)) refuse(`${opt.module} is in the notebook, but nothing that boots loads it; try --boot ${opt.module}`);
-  const which = opt.cell ? `cell ${opt.cell}` : `test_* cell${opt.filter ? ` with ${opt.filter} in its name` : ""}`;
-  refuse(`no ${which} in ${opt.module ?? opt.notebook}`);
+  const which = opt.cell ? `test_* cell named ${opt.cell}` : `test_* cell${opt.filter ? ` with ${opt.filter} in its name` : ""}`;
+  refuse(`no ${which} in ${opt.module ?? `the modules of ${opt.notebook} that booted`}`);
 }
 
 process.stderr.write(`booted in ${((tSetup - t0) / 1000).toFixed(1)} s; ${tests.length} tests\n`);
 
 // A cell runs again when an input changes, and its latest outcome counts. The run ends when every test has
-// settled once or reached its timeout.
+// settled once or reached its timeout. ms is from here to the outcome, 0 for a cell that settled during boot.
 const latest = new Map();
 await Promise.all(tests.map((v) => new Promise((res) => {
   const t = performance.now(), base = { name: v._name, module: moduleOf(v) };

@@ -126,7 +126,8 @@ export const worker = {
   install(g) { g("window").Worker = globalThis.Worker; },
 };
 
-// a value made in the host's realm, rebuilt with the page's constructors (C names one)
+// a value made in the host's realm, rebuilt with the page's constructors (C names one). Blob, File, MessagePort
+// and the like are the host's own in the page too, so they stay as they are.
 const intoRealm = (C, v, seen) => {
   const into = (x) => intoRealm(C, x, seen);
   if (v === null || typeof v !== "object") return v;
@@ -141,7 +142,8 @@ const intoRealm = (C, v, seen) => {
   if (v instanceof ArrayBuffer) { const b = set(new (C("ArrayBuffer"))(v.byteLength)); new (C("Uint8Array"))(b).set(new Uint8Array(v)); return b; }
   if (ArrayBuffer.isView(v)) return set(new (C(v.constructor.name))(into(v.buffer), v.byteOffset, v instanceof DataView ? v.byteLength : v.length));
   if (v instanceof Error) { const e = fields(set(new (C(typeof C(v.name) === "function" ? v.name : "Error"))(v.message))); if ("cause" in v) e.cause = into(v.cause); return e; }
-  return fields(set(new (C("Object"))()));
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null ? fields(set(new (C("Object"))())) : v;
 };
 
 // The page's structuredClone is the host's, whose results have the host realm's prototypes; code that tells

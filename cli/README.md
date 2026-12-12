@@ -40,7 +40,7 @@ and is skipped when its value is `"skipped: <why>"`. `lope test` needs Bun; unde
 exits 1.
 
 ```sh
-lope test nb.html                             # every test in the notebook
+lope test nb.html                             # every test in the modules that boot
 lope test nb.html:@user/mod                   # one module's
 lope test nb.html:@user/mod#test_x            # one cell
 lope test nb.html --filter parse              # tests with "parse" in the name
@@ -53,7 +53,11 @@ lope test nb.html --setup setup.js            # run this between boot and the te
 ```
 
 It prints one line for each test that did not pass, then the versions and host capabilities in force,
-the times and the counts. `--json` prints the CTRF report instead.
+the times and the counts. `--json` prints the CTRF report instead. A test's time is from the end of boot
+to its outcome, not its own running time; a cell that settled during boot has 0.
+
+`--timeout` does not end a boot, a setup or a loop that never yields; give a CI job its own limit. The
+notebook's code runs with your user's permissions, with no browser sandbox around it.
 
 `--setup` is for a page that goes on loading after it boots, or whose tests wait on a control:
 
@@ -80,14 +84,16 @@ QuickJS) is [tools/lope-cli/README.md](https://github.com/tomlarkworthy/lopecode
 From the root of this repository:
 
 ```sh
+(cd cli && npm ci)              # happy-dom and fake-indexeddb, for lope test
 node cli/build.mjs              # writes cli/lope-cli.html (git-ignored); again after editing lope-cli.js
 node cli/bin/lope.mjs …         # Node; bun cli/bin/lope.mjs … runs the Bun adapter
-cd cli && npm test              # commands.test.mjs, then roundtrip.mjs over every notebook in notebooks/
+cd cli && npm test              # commands.test.mjs, test-command.test.mjs (needs Bun), then roundtrip.mjs over every notebook in notebooks/
 cd cli && npm run compile       # dist/lope, one 62 MB executable with Bun and the notebook inside (ad-hoc signed on macOS)
 node cli/roundtrip.mjs ../lopebooks/notebooks/*.html   # the lopebooks run below; lopebooks is a sibling checkout in lopecode-dev
 ```
 
-In lopecode-dev, `tools/lope …` runs this directory's CLI and rebuilds `lope-cli.html` first when
+In lopecode-dev, leave out `npm ci`: its root `node_modules` has both packages, and tools there patch that
+copy of happy-dom. `tools/lope …` runs this directory's CLI and rebuilds `lope-cli.html` first when
 `lope-cli.js`, `build.mjs` or the exporter-3 notebook is newer.
 
 Node versions, measured 2026-12-10 by running `lope ls`: 22.15.0 and 23.5.0 work; 20.19.0,

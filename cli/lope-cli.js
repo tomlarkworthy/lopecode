@@ -344,7 +344,7 @@ const _testReport = function _testReport(VERSION){return(
           name: r.name, status: r.state === "timeout" ? "failed" : r.state, duration: r.ms, suite: r.module,
           ...(r.detail ? { message: r.detail } : {}), extra: { lopecodeState: r.state }
         })),
-        extra: { lopecode: { notebook, engine: run.engine, dom: run.dom, capabilities: run.capabilities, bootMs: run.bootMs, setupMs: run.setupMs, testsMs: run.testsMs } }
+        extra: { lopecode: { notebook, engine: run.engine, dom: run.dom, capabilities: run.capabilities, bootMs: run.bootMs, setupMs: run.setupMs, testsMs: run.testsMs, unnamed: run.unnamed } }
       }
     };
   },
@@ -497,6 +497,7 @@ const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,mod
       args: "<addr> [--filter s] [--hash h] [--boot @a,@b] [--setup file.js] [--timeout ms] [--report f] [--baseline f] [--json] [--without c,…] [--gc ms] [--verbose]",
       help: `Run the test_* cells of a notebook, of one module (nb.html:@user/mod) or one cell (nb.html:@user/mod#test_x), without a browser. Needs Bun.
 A test passes when its cell has a value, fails when it throws, and is skipped when the value is "skipped: <why>". Its latest outcome counts.
+The time of a test is from the end of boot and setup to its outcome, so it is 0 for a cell that settled during boot.
 
   --filter s        only tests whose name contains s
   --hash h          location.hash, e.g. to arm suites that a hash flag turns on; default: the notebook's layout
@@ -504,9 +505,11 @@ A test passes when its cell has a value, fails when it throws, and is skipped wh
   --setup file.js   a module whose default export, async (runtime, page) => …, is awaited after boot and before
                     the tests: to wait for work a page goes on with after it loads, or to set a view. page is its
                     global object. If it throws, no test runs
-  --timeout ms      for each test (default 10000)
+  --timeout ms      for each test, from the end of boot and setup (default 10000). It does not end a boot, a
+                    setup or a loop that never yields
   --report f        write a CTRF JSON report
-  --baseline f      list what changed against an earlier report; a test that stopped passing is a failure
+  --baseline f      list what changed against an earlier report; a test that stopped passing is a
+                    failure, one that is gone is only named
   --json            print the CTRF report, not the text
   --without c,…     remove a capability of the host, as a control (the summary lists them)
   --gc ms           a full garbage collection every ms, to bring out faults that depend on it
@@ -546,8 +549,9 @@ Exit code 3 when a test failed or timed out, or --baseline found a regression.`,
         const run = await lopeHost.runTests({ notebook, module: id, cell, ...config });
         if (run.error) return { code: run.code, err: `lope test: ${ run.error }` };
         const ctrf = testReport.ctrf(notebook, run, { start, stop: Date.now() });
-        if (report) fs.write(report, JSON.stringify(ctrf, null, 2));
         const change = before && testReport.compare(before, ctrf);
+        if (change) ctrf.results.extra.lopecode.baseline = { file: baseline, ...change };
+        if (report) fs.write(report, JSON.stringify(ctrf, null, 2));
         const failed = run.results.some(r => r.state === "failed" || r.state === "timeout") || !!change && change.regressed.length + change.silenced.length > 0;
         const code = failed ? 3 : 0;
         if (json) return { out: JSON.stringify(ctrf, null, 2), code };
@@ -558,7 +562,7 @@ Exit code 3 when a test failed or timed out, or --baseline found a regression.`,
         if (change) {
           const NAMES = { regressed: "regressed", silenced: "now skipped", recovered: "now passing", added: "new", removed: "gone" };
           lines.push(`against ${ baseline }: ${ Object.entries(NAMES).map(([k, l]) => `${ change[k].length } ${ l }`).join(", ") }`);
-          for (const k of ["regressed", "silenced", "recovered"]) for (const t of change[k]) lines.push(`  ${ NAMES[k] }: ${ t }`);
+          for (const k of ["regressed", "silenced", "recovered", "removed"]) for (const t of change[k]) lines.push(`  ${ NAMES[k] }: ${ t }`);
         }
         lines.push(`lope ${ VERSION }, ${ run.engine }, ${ run.dom }; host capabilities: ${ run.capabilities.join(", ") || "none" }${ config.without.length ? `; removed: ${ config.without.join(", ") }` : "" }`);
         if (run.unnamed) lines.push(`not run: ${ run.unnamed } test cells in modules that the notebook makes while it runs`);

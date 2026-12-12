@@ -47,7 +47,8 @@ const CAP = {
   "mutation-observers-past-gc": "async function(){const d = document.createElement('div'); let n = 0; const mo = new MutationObserver((r) => {n += r.length;}); mo.observe(d, {childList: true}); await new Promise((r) => setTimeout(r, 300)); d.appendChild(document.createElement('p')); await new Promise((r) => setTimeout(r, 50)); mo.disconnect(); if (n !== 1) throw new Error(n + ' records'); return 'ok';}",
 };
 const capTest = (name) => `test_${name.replaceAll("-", "_")}`;
-const CAPS = module(Object.entries(CAP).map(([n, f]) => [capTest(n), [], f]));
+const CAPS = module([...Object.entries(CAP).map(([n, f]) => [capTest(n), [], f]),
+  ["test_host_objects", [], "async function(){const b = structuredClone({b: new Blob(['hi'])}).b; if (await b.text() !== 'hi') throw new Error('blob'); const c = new MessageChannel(), d = new MessageChannel(); const e = await new Promise((res) => {c.port1.onmessage = res; c.port2.postMessage({port: d.port2}, [d.port2]);}); c.port1.close(); if (typeof e.data.port.postMessage !== 'function') throw new Error('port'); e.data.port.close(); return 'ok';}"]]);
 
 const block = (id, body) => `<script id="${id}"\n  type="text/plain"\n  data-mime="application/javascript"\n>\n${body}\n</scr` + "ipt>\n";
 const NB = join(T, "nb.html");
@@ -108,6 +109,9 @@ test("--report then --baseline: a test that stopped passing is named", () => {
   assert.equal(r.status, 3);
   assert.match(r.stdout, /against r\.json: 1 regressed, 0 now skipped/);
   assert.match(r.stdout, /regressed: @t\/basic#test_hash/);
+  const j = run(`${NB}:@t/basic`, "--boot", "@t/basic", "--filter", "test_passes", "--baseline", "r.json");
+  assert.equal(j.status, 0);
+  assert.deepEqual(j.report.results.extra.lopecode.baseline.removed, ["@t/basic#test_hash"]);
 });
 test("refusals", () => {
   for (const [args, status, err] of [
@@ -136,6 +140,10 @@ test("with every capability, every capability's cell passes", () => {
   assert.deepEqual(Object.keys(CAP).sort(), CAPABILITIES.map((c) => c.name).sort());
   const { state } = caps();
   for (const n of Object.keys(CAP)) assert.equal(state[capTest(n)], "passed", n);
+});
+test("a clone or a message keeps a Blob and a port as they are", () => {
+  const { state } = run(`${NB}:@t/caps`, "--boot", "@t/caps", "--timeout", "3000", "--filter", "test_host_objects");
+  assert.deepEqual(state, { test_host_objects: "passed" });
 });
 for (const n of Object.keys(CAP)) test(`--without ${n}: its cell does not pass`, () => {
   assert.notEqual(caps("--filter", capTest(n), "--without", n).state[capTest(n)], "passed");

@@ -33382,7 +33382,8 @@ new Map()
 )};
 const _19c2k49 = function _replayGitEntries(modules,getVariableByPersistentId,runtime,replay_pid_map,GitEntry,realize,tag,historyUtils){return(
 async function replayGitEntries(gitEntries, {
-  defaultModule = 'main'
+  defaultModule = 'main',
+  target = runtime
 } = {}) {
   const entries = Array.isArray(gitEntries) ? gitEntries : [];
   const moduleByName = new Map();
@@ -33392,7 +33393,7 @@ async function replayGitEntries(gitEntries, {
         moduleByName.set(meta.name, m);
   const defaultRuntimeModule = moduleByName.get(defaultModule) ?? moduleByName.get('main') ?? (modules instanceof Map ? modules.keys().next().value : null) ?? null;
   const ensureVariable = (pid, moduleName) => {
-    const existing = getVariableByPersistentId(pid, runtime) ?? replay_pid_map.get(pid) ?? null;
+    const existing = getVariableByPersistentId(pid, target) ?? replay_pid_map.get(pid) ?? null;
     if (existing)
       return {
         variable: existing,
@@ -33408,6 +33409,7 @@ async function replayGitEntries(gitEntries, {
         reason: 'module not found'
       };
     const v = mod.variable();
+    v.pid = pid; // or its next edit is recorded as another cell
     replay_pid_map.set(pid, v);
     return {
       variable: v,
@@ -33439,7 +33441,7 @@ async function replayGitEntries(gitEntries, {
       continue;
     }
     if (op === 'del') {
-      const v = getVariableByPersistentId(pid, runtime) ?? replay_pid_map.get(pid) ?? null;
+      const v = getVariableByPersistentId(pid, target) ?? replay_pid_map.get(pid) ?? null;
       if (v) {
         try {
           v.delete?.();
@@ -33472,6 +33474,29 @@ async function replayGitEntries(gitEntries, {
       }
       continue;
     }
+    let mat;
+    try {
+      mat = await e.materialize();
+    } catch (err) {
+      results.push({
+        ok: false,
+        pid,
+        op,
+        reason: 'materialize failed: ' + String(err?.message ?? err),
+        module: moduleName
+      });
+      continue;
+    }
+    if (mat._name === 'FileAttachment' && mat._definition === '() => FileAttachment') {
+      results.push({
+        ok: true,
+        pid,
+        op,
+        action: 'skip',
+        reason: 'a builtin, recorded before 2026-12-12'
+      });
+      continue;
+    }
     const {
       variable,
       created,
@@ -33487,22 +33512,9 @@ async function replayGitEntries(gitEntries, {
       });
       continue;
     }
-    let mat;
-    try {
-      mat = await e.materialize();
-    } catch (err) {
-      results.push({
-        ok: false,
-        pid,
-        op,
-        reason: 'materialize failed: ' + String(err?.message ?? err),
-        module: moduleName
-      });
-      continue;
-    }
     let defRaw = null;
     try {
-      defRaw = (await realize([historyUtils.replayable(mat)], runtime))[0] ?? null;
+      defRaw = (await realize([historyUtils.replayable(mat)], target))[0] ?? null;
     } catch {
       defRaw = null;
     }
@@ -33525,7 +33537,7 @@ async function replayGitEntries(gitEntries, {
       pid
     };
     const def = tag(defRaw, prov);
-    const name = ((typeof mat?._name === 'string' && mat._name.length) ? mat._name : null) ?? pid;
+    const name = historyUtils.nameOf(mat, pid);
     const inputs = Array.isArray(mat?._inputs) ? mat._inputs : [];
     try {
       variable.define(name, inputs, def);
@@ -34204,7 +34216,7 @@ const _1hhkam2 = function _revertVariables(getVariableByPersistentId,runtime,his
         });
         continue;
       }
-      const name = ((typeof prev._name === 'string' && prev._name.length) ? prev._name : null) ?? ((typeof variable._name === 'string' && variable._name.length) ? variable._name : null) ?? pid;
+      const name = historyUtils.nameOf(prev, pid);
       try {
         variable.define(name, Array.isArray(prev._inputs) ? prev._inputs : [], def);
         out.push({
@@ -34355,6 +34367,60 @@ async function adoptLegacyDrafts({repo, branch, root = ''} = {}) {
   return navigator.locks ? navigator.locks.request(`lopecode_history:${ repo }`, run) : run();
 }
 )};
+const _lchtnm = async function _test_replay_keeps_an_unnamed_cell_unnamed(GitEntry,replayGitEntries,runtime)
+{
+  // a runtime of its own: a cell made and deleted in the page's would be recorded in the reader's drafts
+  const target = new runtime.constructor(), v = target.module().variable();
+  const pid = '_t' + Math.random().toString(36).slice(2);
+  v.define(null, [], () => 'before').pid = pid;
+  const entry = _name => Object.assign(new GitEntry({ repo: '/test', branch: 'test', oid: 'test', pid, module: '@test/none' }),
+    { __loaded: { _name, _inputs: [], _definition: "() => 'after'" } });
+  try {
+    for (const name of [null, pid]) { // as recorded now, and as recorded by an earlier replay
+      const [result] = await replayGitEntries([entry(name)], { target });
+      if (!result.ok || v._definition() !== 'after')
+        throw new Error('not replayed: ' + JSON.stringify(result));
+      if (v._name !== null)
+        throw new Error(`recorded as ${ name }, came back named ${ v._name }`);
+    }
+  } finally {
+    target.dispose();
+  }
+  return 'unnamed';
+};
+const _lchtfa = async function _test_replay_skips_a_builtin_and_survives_an_unreadable_entry(GitEntry,replayGitEntries,runtime)
+{
+  const target = new runtime.constructor(), v = target.module().variable();
+  const pid = '_t' + Math.random().toString(36).slice(2);
+  v.define('kept', [], () => 'before').pid = pid;
+  const entry = (pid, load) => Object.assign(new GitEntry({ repo: '/test', branch: 'test', oid: 'test', pid, module: '@test/none' }), { __load: load });
+  try {
+    const results = await replayGitEntries([
+      entry('_builtin', async () => ({ _name: 'FileAttachment', _inputs: [], _definition: '() => FileAttachment' })),
+      entry('_unreadable', async () => { throw new Error('disk'); }),
+      entry(pid, async () => ({ _name: 'kept', _inputs: [], _definition: "() => 'after'" }))
+    ], { target });
+    const got = results.map(r => r.ok ? r.action : r.reason).join(', ');
+    if (got !== 'skip, materialize failed: disk, define' || v._definition() !== 'after')
+      throw new Error('got: ' + got);
+  } finally {
+    target.dispose();
+  }
+  return 'ok';
+};
+const _lchtbi = function _test_isBuiltin_tells_a_builtin_from_a_cell(historyUtils,runtime)
+{
+  const target = new runtime.constructor(), m = target.module();
+  m.builtin('FileAttachment', () => 'file');
+  const reader = m.variable().define('reader', ['FileAttachment'], f => f);
+  try {
+    if (!historyUtils.isBuiltin(m._scope.get('FileAttachment')) || historyUtils.isBuiltin(reader))
+      throw new Error('the builtin was not told from the cell that reads it');
+  } finally {
+    target.dispose();
+  }
+  return 'ok';
+};
 const _lchtst = async function _test_adoptLegacyDrafts(adoptLegacyDrafts,commit_changes,listCommits,git,fs)
 {
   const root = '/lch_test_' + Math.random().toString(36).slice(2), branch = 'page', repo = `${ root }/drafts/page`;
@@ -34399,6 +34465,16 @@ const _qu2y2k = function _historyUtils(){return(
   replayable(snap) {
     const m = /^module (@[\w-]+\/[\w.-]+)$/.exec(snap?._name ?? '');
     return m ? `() => importShim(${ JSON.stringify('/' + m[1] + '.js?v=4') }).then((m) => runtime.module(m.default))` : snap?._definition ?? '';
+  },
+  // null for an unnamed cell. Drafts replayed before 2026-12-12 gave such a cell its pid as a name.
+  nameOf(snap, pid) {
+    const name = snap?._name;
+    return typeof name === 'string' && name.length && name !== pid ? name : null;
+  },
+  // The runtime makes a variable for each builtin a module reads (FileAttachment, width). Attaching a
+  // file redefines FileAttachment; its source closes over the file list, so a replay could only break it.
+  isBuiltin(v) {
+    return v?._type === 2;
   },
   snapshotVariable(v) {
     if (!v)
@@ -34450,6 +34526,8 @@ const _5czkc4 = function _change_listener(runtime,$0,persistentId,historyUtils,$
     if (playback_suspend && Date.now() < playback_suspend.until)
       return;
     let v = variable || previous.variable;
+    if (historyUtils.isBuiltin(v))
+      return;
     // lazyImport
     // Suprised the do not referentially match
     if (v._definition.toString() === identity.toString())
@@ -35017,6 +35095,7 @@ const _ncb8n9 = function _applyHistoryState(modules,playback_suspend,history,ini
         if (!mod)
           continue;
         replay_pid_map.set(pid, v = mod.variable());
+        v.pid = pid;
       }
       let def = null;
       try {
@@ -35025,7 +35104,7 @@ const _ncb8n9 = function _applyHistoryState(modules,playback_suspend,history,ini
       }
       if (!def)
         continue;
-      v.define(snap._name || pid, Array.isArray(snap._inputs) ? snap._inputs : [], tag(def, {
+      v.define(historyUtils.nameOf(snap, pid), Array.isArray(snap._inputs) ? snap._inputs : [], tag(def, {
         source: 'playback',
         pid
       }));
@@ -35106,6 +35185,9 @@ export default function define(runtime, observer) {
   $def("_1rfq6xd", null, ["md"], _1rfq6xd);  
   $def("_lh9ssh", "config", ["ensure_branch","adoptLegacyDrafts"], _lh9ssh);  
   $def("_lchadp", "adoptLegacyDrafts", ["fs","git","ensure_repo"], _lchadp);  
+  $def("_lchtnm", "test_replay_keeps_an_unnamed_cell_unnamed", ["GitEntry","replayGitEntries","runtime"], _lchtnm);
+  $def("_lchtfa", "test_replay_skips_a_builtin_and_survives_an_unreadable_entry", ["GitEntry","replayGitEntries","runtime"], _lchtfa);
+  $def("_lchtbi", "test_isBuiltin_tells_a_builtin_from_a_cell", ["historyUtils","runtime"], _lchtbi);
   $def("_lchtst", "test_adoptLegacyDrafts", ["adoptLegacyDrafts","commit_changes","listCommits","git","fs"], _lchtst);  
   $def("_qu2y2k", "historyUtils", [], _qu2y2k);  
   $def("_5czkc4", "change_listener", ["runtime","viewof initial_state","persistentId","historyUtils","viewof module_load_time","read","onCodeChange","playback_suspend","identity","modules","viewof history","Event","invalidation"], _5czkc4);  

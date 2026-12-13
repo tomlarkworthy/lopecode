@@ -1,12 +1,14 @@
 # @lopecode/design-system
 
-React wrappers over [Observable Inputs](https://github.com/observablehq/inputs), themed with the twelve [Observable Notebook Kit](https://observablehq.com/notebook-kit/) themes. Built for syncing lopecode's input vocabulary to claude.ai/design; the wrappers mount the real Inputs DOM, they do not reimplement it.
+React wrappers over [Observable Inputs](https://github.com/observablehq/inputs), themed with the twelve [Observable Notebook Kit](https://observablehq.com/notebook-kit/) themes. Built for syncing lopecode's input vocabulary to Claude Design; the wrappers mount the real Inputs DOM, they do not reimplement it.
 
 `npm run build` writes `dist/index.js`, `dist/styles.css` (Notebook Kit global styles + Inputs CSS + the default theme) and `tokens/theme-<name>.css` (each theme scoped to `[data-lc-theme="<name>"]`) from the style sources vendored in `vendor/notebook-kit/`.
 
-## Sync it to claude.ai/design
+## Sync it to Claude
 
-This directory is a ready `/design-sync` source. Everything the sync needs is checked in: the package, `.design-sync/config.json` (shape, build command, token and font locations, preview overrides), `.design-sync/conventions.md` (the header the design agent reads) and 17 authored previews in `.design-sync/previews/`.
+claude.ai/design [closes on 2026-12-14](https://claude.com/changelog/claude-design-has-moved-into-claude). A design system is now an artifact in Claude, and `/design-sync` publishes there from Claude Code 2.1.329 ([help center](https://support.claude.com/en/articles/17440474-move-from-standalone-claude-design-to-claude)). This directory was last synced to the old site, in August 2026. A sync to Claude has not been tried.
+
+This directory was a complete `/design-sync` source for the old site. What is checked in: the package, `.design-sync/config.json` (shape, build command, token and font locations, preview overrides), `.design-sync/conventions.md` (the header the design agent reads) and 17 authored previews in `.design-sync/previews/`.
 
 ```
 git clone https://github.com/tomlarkworthy/lopecode
@@ -15,9 +17,9 @@ npm ci && npm run build
 claude          # then: /design-sync
 ```
 
-The config carries no `projectId`, so the first run creates a Claude Design project you own and pins it in your copy of `config.json`. Later runs re-sync only what changed.
+The config names no project, so a run should start a design system of your own (not tried).
 
-`ds-bundle/` is the last verified converter output (the exact files uploaded to the canonical Lopecode Design System project). A reader without the toolchain can upload it as-is; `/design-sync` regenerates it.
+`ds-bundle/` is the last verified converter output (the exact files uploaded to the Lopecode Design System project on the old site). `/design-sync` regenerates it.
 
 What the components are: React wrappers that mount the real Observable Inputs DOM and report through `onChange`. `Theme` sets `data-lc-theme` on its subtree and paints the page tokens. Styling is by `var(--theme-…)` tokens only; see `.design-sync/conventions.md`.
 

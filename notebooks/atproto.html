@@ -35524,7 +35524,7 @@ await publishModules({
 }) // [{id, uri, cid, record}, {id, error}]
 ~~~
 
-One refusal does not throw. The module it is about has an \`error\` in the result, as has every module that imports it; the others are published.
+One refusal does not throw. The module it is about has an \`error\` in the result, as has every module that imports it; the others are published. When two modules import each other and the second is refused, the first is already out, with the older version of the second.
 
 A version never changes once it is published. \`prev\` makes the versions of a module a tree: a fork keeps the module's id, lives in your repository, and names the version it came from.`);};
 const _atm_1_0 = function _anonymous(md) {return (md`## Publishing`);};
@@ -35776,16 +35776,20 @@ const _ats_0_0 = function _anonymous(md) {return (md`# Private sessions
 Keeps a notebook you are working on in your own atproto repository, where only you and the apps you allow can read it.
 
 ~~~js
-import {sessionStore, localSessions, allowSessions} from "@tomlarkworthy/at-session"
+import {loginWidget, session, xrpc} from "@tomlarkworthy/at-login"
+import {sessionStore, allowSessions, openPopup, canStore} from "@tomlarkworthy/at-session"
 
-const store = sessionStore({session, xrpc}); // both from @tomlarkworthy/at-login
+// the default sign-in may not keep sessions; this one may. canStore(session) tells them apart
+loginWidget({signIn: (handle, {did}) => allowSessions({handle, did, popup: openPopup()})})
+
+const store = sessionStore({session, xrpc});
 const {cid} = await store.save({id, html, title, from, changed, seen}); // seen: the cid of the last save you know of
 await store.list();   // newest first
 await store.open(id); // {html, cid, value}
 await store.remove(id);
 ~~~
 
-\`save\` throws an error with the code \`Conflict\` when the stored session is not the one named by \`seen\`. A session is one page, compressed, so every save uploads the whole page.
+\`save\` throws an error with the code \`Conflict\` when the stored session is not the one named by \`seen\`. A session that was deleted is stored again. A session is one page, compressed, so every save uploads the whole page.
 
 This is access control and not encryption: the PDS can read a session. It needs the sign-in window; an app password cannot do it.`);};
 const _ats_1_0 = function _sessionType() {return ("com.lopecode.session");};
@@ -35840,7 +35844,7 @@ const _ats_5_0 = function _sessionStore(sessionType,URLSearchParams,gzip,gunzip)
     remove: (rkey) => post("com.atproto.space.deleteRecord", {...all, rkey})
   };
 });};
-const _ats_6_0 = function _anonymous(md) {return (md`Two tabs that save in the same instant can both pass the check. The second one wins, and the first is told at its next save. Each tab also keeps its page in this browser.`);};
+const _ats_6_0 = function _anonymous(md) {return (md`Two tabs that save in the same instant can both pass the check. The second one wins, and the first is told at its next save.`);};
 const _ats_7_0 = function _gzip(Response,CompressionStream) {return (async (text) => new Uint8Array(await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer()));};
 const _ats_8_0 = function _gunzip(Response,DecompressionStream) {return ((bytes) => new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text());};
 const _ats_9_0 = function _newSessionId() {return (() => {
@@ -35851,7 +35855,7 @@ const _ats_9_0 = function _newSessionId() {return (() => {
 });};
 const _ats_10_0 = function _anonymous(md) {return (md`## This browser
 
-A page is kept here at every save, signed in or not. \`/session/<id>\` on lopecode.com opens the copy kept here, so the names of the database and its stores are part of that address's contract (\`brain-x-lopecode\`).`);};
+\`localSessions.put(id, {html, title, from, changed, savedAt, cid, unsaved})\` keeps a page in this browser, signed in or not. \`sessionStore\` does not call it: \`@tomlarkworthy/session\` does, before each \`save\`. \`/session/<id>\` on lopecode.com opens the copy kept here, so the names of the database and its stores are part of that address's contract (\`brain-x-lopecode\`).`);};
 const _ats_11_0 = function _localSessions(indexedDB) {
   const run = async (mode, fn) => {
     const db = await new Promise((ok, no) => {
@@ -35877,21 +35881,28 @@ const _ats_11_0 = function _localSessions(indexedDB) {
 };
 const _ats_12_0 = function _anonymous(md) {return (md`## Permission
 
-A sign-in that may keep sessions may do nothing else. A publish asks for its own permission, uses it once and drops it.`);};
-const _ats_13_0 = function _allowSessions(ownPlaceOnly,startOAuth,sessionScope,storage,$0) {return (async ({handle, did, popup}) => {
-  ownPlaceOnly({handle, did: did || "did:none:none"}, popup);
-  const fresh = await startOAuth(handle, {did, popup, scope: ["atproto", "blob:*/*", sessionScope].join(" ")});
+The sign-in that \`allowSessions\` stores may keep sessions and write nothing public. A publish asks for its own permission, uses it once and drops it:
+
+~~~js
+withPermission({session, scopes: ["repo:com.lopecode.module?action=create", "blob:*/*"], popup: openPopup()},
+  ({session, xrpc}) => publishModules({session, xrpc, modules})) // this session and xrpc, not the stored ones
+~~~
+
+Call both in the click, so the browser lets the window open. \`ensureScopes\` of \`@tomlarkworthy/at-login\` does the other thing: it adds to the stored sign-in, and the added permission stays.`);};
+const _ats_13_0 = function _allowSessions(accountOf,ownPlaceOnly,signInAs,sessionScope,storage,$0) {return (async ({handle, did, popup}) => {
+  const account = await accountOf(did || handle).catch((e) => { popup?.close(); throw e; }); // a typed handle and a typed DID are the same account
+  ownPlaceOnly(account, popup);
+  const fresh = await signInAs(account, ["blob:*/*", sessionScope], popup);
   storage.save(fresh);
   storage.rememberHandle(fresh.handle);
   $0.value = fresh;
   return fresh;
 });};
-const _ats_14_0 = function _withPermission(ownPlaceOnly,xrpc,startOAuth,dpopKeyStore,dpopFetch) {return (async ({session, scopes, popup}, act) => {
+const _ats_14_0 = function _withPermission(ownPlaceOnly,xrpc,signInAs,dpopKeyStore,dpopFetch) {return (async ({session, scopes, popup}, act) => {
   ownPlaceOnly(session, popup);
   if (session.authType !== "oauth") return act({session, xrpc}); // an app password may write any public record
-  const once = await startOAuth(session.handle, {did: session.did, popup, scope: ["atproto", ...scopes].join(" ")});
+  const once = await signInAs(session, scopes, popup);
   try {
-    if (once.did !== session.did) throw new Error("That was another account. Nothing was changed.");
     const stored = await dpopKeyStore.get(once.dpopKeyId), keys = stored.keyPair || stored;
     let nonce = once.dpopNonce;
     return await act({session: once, xrpc: async (s, path, init = {}) => {
@@ -35901,12 +35912,19 @@ const _ats_14_0 = function _withPermission(ownPlaceOnly,xrpc,startOAuth,dpopKeyS
     }});
   } finally { await dpopKeyStore.delete(once.dpopKeyId).catch(() => {}); } // the token works only with this key
 });};
-const _ats_15_0 = function _ownPlaceOnly(isOwnPlace,location) {return ((session, popup) => { if (!isOwnPlace(location, session)) { popup?.close(); throw new Error("Sign in on your own site, not on this page."); } });};
-const _ats_16_0 = function _openPopup() {return (() => window.open("about:blank", "atproto-oauth", "width=480,height=720,popup=1"));};
-const _ats_17_0 = function _anonymous(md) {return (md`## Places
+const _ats_15_0 = function _accountOf(resolvePds,identityOf) {return (async (handleOrDid) => { const {did} = await resolvePds(handleOrDid); return {did, handle: (await identityOf(did)).handle}; });};
+const _ats_16_0 = function _signInAs(startOAuth,dpopKeyStore) {return (async ({did, handle}, scopes, popup, start = startOAuth) => {
+  const fresh = await start(handle, {did, popup, scope: ["atproto", ...scopes].join(" ")});
+  if (fresh.did === did) return fresh;
+  await dpopKeyStore.delete(fresh.dpopKeyId).catch(() => {});
+  throw new Error("That was another account. Nothing was changed."); // the PDS's window lets you switch
+});};
+const _ats_17_0 = function _ownPlaceOnly(isOwnPlace,location) {return ((session, popup) => { if (!isOwnPlace(location, session)) { popup?.close(); throw new Error("Sign in on your own site, not on this page."); } });};
+const _ats_18_0 = function _openPopup() {return (() => window.open("about:blank", "atproto-oauth", "width=480,height=720,popup=1"));};
+const _ats_19_0 = function _anonymous(md) {return (md`## Places
 
 A notebook runs with whatever its site is allowed, so your sign-in is kept only on your own site, or in a file on your machine. On another author's page your edits are handed to your own site first. Your site is your handle with \`.\` written \`-\` and \`-\` written \`--\`: \`alice.bsky.social\` has \`alice-bsky-social.lopecode.com\`.`);};
-const _ats_18_0 = function _bringHere(localSessions,newSessionId) {return (async (store, id, browser = localSessions) => { // the stored session, into this browser; edits made here and not stored are kept beside it
+const _ats_20_0 = function _bringHere(localSessions,newSessionId) {return (async (store, id, browser = localSessions) => { // the stored session, into this browser; edits made here and not stored are kept beside it
   const here = await browser.get(id), stored = store && await store.head(id);
   if (!stored) { if (here) return here; throw Object.assign(new Error("No session " + id), {code: "RecordNotFound"}); }
   if (here && here.cid === stored.cid) return here;
@@ -35915,12 +35933,12 @@ const _ats_18_0 = function _bringHere(localSessions,newSessionId) {return (async
   await browser.put(id, page);
   return page;
 });};
-const _ats_19_0 = function _hostsOf(didHost) {return (({did, handle}) => { // the last one is the one to send people to
+const _ats_21_0 = function _hostsOf(didHost) {return (({did, handle}) => { // the last one is the one to send people to
   const label = handle && !handle.startsWith("did:") ? handle.toLowerCase().replaceAll("-", "--").replaceAll(".", "-") : "";
   return [didHost(did), ...label && label.length <= 63 ? [label + ".lopecode.com"] : []];
 });};
-const _ats_20_0 = function _isOwnPlace(hostsOf) {return (({protocol, hostname}, session) => protocol === "file:" || /^(localhost|127\.0\.0\.1)$/.test(hostname) || !!session && hostsOf(session).includes(hostname));};
-const _ats_21_0 = function _handOver(hostsOf,removeEventListener,addEventListener) {return (({popup, to, page, signal}) => new Promise((ok, no) => { // page: {html, title, from, changed}
+const _ats_22_0 = function _isOwnPlace(hostsOf) {return (({protocol, hostname}, session) => protocol === "file:" || /^(localhost|127\.0\.0\.1)$/.test(hostname) || !!session && hostsOf(session).includes(hostname));};
+const _ats_23_0 = function _handOver(hostsOf,removeEventListener,addEventListener) {return (({popup, to, page, signal}) => new Promise((ok, no) => { // page: {html, title, from, changed}
   if (!popup) return no(new Error("The browser blocked the window."));
   const hosts = hostsOf(to).map((h) => "https://" + h);
   const onMessage = (e) => {
@@ -35934,7 +35952,7 @@ const _ats_21_0 = function _handOver(hostsOf,removeEventListener,addEventListene
   signal?.addEventListener("abort", () => stop(signal.reason));
   popup.location.href = hosts.at(-1) + "/sessions?receive=1";
 }));};
-const _ats_22_0 = function _receiveSession(removeEventListener,addEventListener) {return (() => new Promise((ok) => { // in the window handOver opened
+const _ats_24_0 = function _receiveSession(removeEventListener,addEventListener) {return (() => new Promise((ok) => { // in the window handOver opened
   const onMessage = (e) => {
     const page = e.source === window.opener && e.data?.lopecode === "session" && e.data.page;
     if (!page || typeof page.html !== "string") return;
@@ -35944,8 +35962,8 @@ const _ats_22_0 = function _receiveSession(removeEventListener,addEventListener)
   addEventListener("message", onMessage);
   window.opener?.postMessage({lopecode: "send me the session"}, "*"); // says only that this window is ready
 }));};
-const _ats_23_0 = function _anonymous(md) {return (md`## Tests`);};
-const _ats_24_0 = function _fakeSpace(Response,URLSearchParams) {return (() => { // a PDS's space calls, in memory
+const _ats_25_0 = function _anonymous(md) {return (md`## Tests`);};
+const _ats_26_0 = function _fakeSpace(Response,URLSearchParams) {return (() => { // a PDS's space calls, in memory
   let space = false, n = 0;
   const records = new Map(), blobs = new Map(), calls = [];
   const answer = (body, status = 200) => new Response(body instanceof Uint8Array ? body : JSON.stringify(body), {status});
@@ -35964,7 +35982,7 @@ const _ats_24_0 = function _fakeSpace(Response,URLSearchParams) {return (() => {
   };
   return {xrpc, calls};
 });};
-const _ats_25_0 = async function _test_sessionStore_saves_lists_opens_and_removes(fakeSpace,sessionStore,expect) {
+const _ats_27_0 = async function _test_sessionStore_saves_lists_opens_and_removes(fakeSpace,sessionStore,expect) {
   const {xrpc} = fakeSpace(), store = sessionStore({session: {did: "did:plc:me"}, xrpc});
   expect(await store.list()).toEqual([]);
   const a = await store.save({id: "s1", html: "<p>é one", title: "One", from: {uri: "at://x"}, changed: ["@t/a"]});
@@ -35976,7 +35994,7 @@ const _ats_25_0 = async function _test_sessionStore_saves_lists_opens_and_remove
   expect(await store.list()).toEqual([]);
   return "ok";
 };
-const _ats_26_0 = async function _test_sessionStore_refuses_a_save_over_a_newer_one(fakeSpace,sessionStore,expect) {
+const _ats_28_0 = async function _test_sessionStore_refuses_a_save_over_a_newer_one(fakeSpace,sessionStore,expect) {
   const {xrpc, calls} = fakeSpace(), store = sessionStore({session: {did: "did:plc:me"}, xrpc});
   const first = await store.save({id: "s", html: "1"});
   await store.save({id: "s", html: "2", seen: first.cid});
@@ -35987,12 +36005,12 @@ const _ats_26_0 = async function _test_sessionStore_refuses_a_save_over_a_newer_
   expect(calls.filter((c) => c === "createSpace").length).toBe(1);
   return "ok";
 };
-const _ats_27_0 = async function _test_sessionStore_names_a_pds_with_no_private_records(Response,expect,sessionStore) {
+const _ats_29_0 = async function _test_sessionStore_names_a_pds_with_no_private_records(Response,expect,sessionStore) {
   const xrpc = async () => new Response(JSON.stringify({error: "MethodNotImplemented", message: "Method Not Implemented"}), {status: 501});
   expect((await sessionStore({session: {did: "did:plc:me"}, xrpc}).save({id: "s", html: "1"}).catch((e) => e)).code).toBe("MethodNotImplemented");
   return "ok";
 };
-const _ats_28_0 = async function _test_bringHere_keeps_edits_that_were_not_stored_beside_the_stored_page(expect,bringHere) {
+const _ats_30_0 = async function _test_bringHere_keeps_edits_that_were_not_stored_beside_the_stored_page(expect,bringHere) {
   const pages = new Map([["s", {html: "mine", title: "T", cid: "old", unsaved: true}]]), browser = {get: async (id) => pages.get(id), put: async (id, page) => { pages.set(id, page); }};
   const value = {title: "T", changed: [], savedAt: "2026-12-01"}, store = {head: async () => ({cid: "new", value}), open: async () => ({html: "theirs", cid: "new", value})};
   expect((await bringHere(store, "s", browser)).html).toBe("theirs");
@@ -36001,13 +36019,20 @@ const _ats_28_0 = async function _test_bringHere_keeps_edits_that_were_not_store
   expect((await bringHere(null, "none", browser).catch((e) => e)).code).toBe("RecordNotFound");
   return "ok";
 };
-const _ats_29_0 = function _test_isOwnPlace_is_false_on_another_authors_site(isOwnPlace,expect) {
+const _ats_31_0 = function _test_isOwnPlace_is_false_on_another_authors_site(isOwnPlace,expect) {
   const me = {did: "did:plc:abc", handle: "a-b.example.com"}, at = (hostname, protocol = "https:") => isOwnPlace({protocol, hostname}, me);
   expect([at("a--b-example-com.lopecode.com"), at("did-plc-abc.lopecode.com"), at("localhost"), at("", "file:")]).toEqual([true, true, true, true]);
   expect([at("other-example-com.lopecode.com"), at("lopecode.com"), at("a-b-example-com.lopecode.com"), isOwnPlace({protocol: "https:", hostname: "x.lopecode.com"}, null)]).toEqual([false, false, false, false]);
   return "ok";
 };
-const _ats_30_0 = async function _test_newSessionId_sorts_by_time(newSessionId,Promises,expect) {
+const _ats_32_0 = async function _test_signInAs_refuses_another_account(expect,signInAs) {
+  const asked = [], start = async (handle, {did, scope}) => { asked.push([handle, did, scope]); return {did: "did:plc:me", dpopKeyId: "none"}; };
+  expect((await signInAs({did: "did:plc:me", handle: "me.example"}, ["blob:*/*"], null, start)).did).toBe("did:plc:me");
+  expect(asked).toEqual([["me.example", "did:plc:me", "atproto blob:*/*"]]);
+  expect((await signInAs({did: "did:plc:you", handle: "you.example"}, [], null, start).catch((e) => e)).message).toBe("That was another account. Nothing was changed.");
+  return "ok";
+};
+const _ats_33_0 = async function _test_newSessionId_sorts_by_time(newSessionId,Promises,expect) {
   const a = newSessionId();
   await Promises.delay(3);
   const b = newSessionId();
@@ -36033,24 +36058,27 @@ export default function define(runtime, observer) {
   $def("_ats_10_0", null, ["md"], _ats_10_0);
   $def("_ats_11_0", "localSessions", ["indexedDB"], _ats_11_0);
   $def("_ats_12_0", null, ["md"], _ats_12_0);
-  $def("_ats_13_0", "allowSessions", ["ownPlaceOnly","startOAuth","sessionScope","storage","mutable currentSession"], _ats_13_0);
-  $def("_ats_14_0", "withPermission", ["ownPlaceOnly","xrpc","startOAuth","dpopKeyStore","dpopFetch"], _ats_14_0);
-  $def("_ats_15_0", "ownPlaceOnly", ["isOwnPlace","location"], _ats_15_0);
-  $def("_ats_16_0", "openPopup", [], _ats_16_0);
-  $def("_ats_17_0", null, ["md"], _ats_17_0);
-  $def("_ats_18_0", "bringHere", ["localSessions","newSessionId"], _ats_18_0);
-  $def("_ats_19_0", "hostsOf", ["didHost"], _ats_19_0);
-  $def("_ats_20_0", "isOwnPlace", ["hostsOf"], _ats_20_0);
-  $def("_ats_21_0", "handOver", ["hostsOf","removeEventListener","addEventListener"], _ats_21_0);
-  $def("_ats_22_0", "receiveSession", ["removeEventListener","addEventListener"], _ats_22_0);
-  $def("_ats_23_0", null, ["md"], _ats_23_0);
-  $def("_ats_24_0", "fakeSpace", ["Response","URLSearchParams"], _ats_24_0);
-  $def("_ats_25_0", "test_sessionStore_saves_lists_opens_and_removes", ["fakeSpace","sessionStore","expect"], _ats_25_0);
-  $def("_ats_26_0", "test_sessionStore_refuses_a_save_over_a_newer_one", ["fakeSpace","sessionStore","expect"], _ats_26_0);
-  $def("_ats_27_0", "test_sessionStore_names_a_pds_with_no_private_records", ["Response","expect","sessionStore"], _ats_27_0);
-  $def("_ats_28_0", "test_bringHere_keeps_edits_that_were_not_stored_beside_the_stored_page", ["expect","bringHere"], _ats_28_0);
-  $def("_ats_29_0", "test_isOwnPlace_is_false_on_another_authors_site", ["isOwnPlace","expect"], _ats_29_0);
-  $def("_ats_30_0", "test_newSessionId_sorts_by_time", ["newSessionId","Promises","expect"], _ats_30_0);
+  $def("_ats_13_0", "allowSessions", ["accountOf","ownPlaceOnly","signInAs","sessionScope","storage","mutable currentSession"], _ats_13_0);
+  $def("_ats_14_0", "withPermission", ["ownPlaceOnly","xrpc","signInAs","dpopKeyStore","dpopFetch"], _ats_14_0);
+  $def("_ats_15_0", "accountOf", ["resolvePds","identityOf"], _ats_15_0);
+  $def("_ats_16_0", "signInAs", ["startOAuth","dpopKeyStore"], _ats_16_0);
+  $def("_ats_17_0", "ownPlaceOnly", ["isOwnPlace","location"], _ats_17_0);
+  $def("_ats_18_0", "openPopup", [], _ats_18_0);
+  $def("_ats_19_0", null, ["md"], _ats_19_0);
+  $def("_ats_20_0", "bringHere", ["localSessions","newSessionId"], _ats_20_0);
+  $def("_ats_21_0", "hostsOf", ["didHost"], _ats_21_0);
+  $def("_ats_22_0", "isOwnPlace", ["hostsOf"], _ats_22_0);
+  $def("_ats_23_0", "handOver", ["hostsOf","removeEventListener","addEventListener"], _ats_23_0);
+  $def("_ats_24_0", "receiveSession", ["removeEventListener","addEventListener"], _ats_24_0);
+  $def("_ats_25_0", null, ["md"], _ats_25_0);
+  $def("_ats_26_0", "fakeSpace", ["Response","URLSearchParams"], _ats_26_0);
+  $def("_ats_27_0", "test_sessionStore_saves_lists_opens_and_removes", ["fakeSpace","sessionStore","expect"], _ats_27_0);
+  $def("_ats_28_0", "test_sessionStore_refuses_a_save_over_a_newer_one", ["fakeSpace","sessionStore","expect"], _ats_28_0);
+  $def("_ats_29_0", "test_sessionStore_names_a_pds_with_no_private_records", ["Response","expect","sessionStore"], _ats_29_0);
+  $def("_ats_30_0", "test_bringHere_keeps_edits_that_were_not_stored_beside_the_stored_page", ["expect","bringHere"], _ats_30_0);
+  $def("_ats_31_0", "test_isOwnPlace_is_false_on_another_authors_site", ["isOwnPlace","expect"], _ats_31_0);
+  $def("_ats_32_0", "test_signInAs_refuses_another_account", ["expect","signInAs"], _ats_32_0);
+  $def("_ats_33_0", "test_newSessionId_sorts_by_time", ["newSessionId","Promises","expect"], _ats_33_0);
   main.define("module @tomlarkworthy/at-login", [], async () => runtime.module((await import("/@tomlarkworthy/at-login.js?v=4")).default));
   main.define("mutable currentSession", ["module @tomlarkworthy/at-login","@variable"], (_, v) => v.import("mutable currentSession", _));
   main.define("xrpc", ["module @tomlarkworthy/at-login","@variable"], (_, v) => v.import("xrpc", _));
@@ -36058,6 +36086,10 @@ export default function define(runtime, observer) {
   main.define("storage", ["module @tomlarkworthy/at-login","@variable"], (_, v) => v.import("storage", _));
   main.define("dpopFetch", ["module @tomlarkworthy/at-login","@variable"], (_, v) => v.import("dpopFetch", _));
   main.define("dpopKeyStore", ["module @tomlarkworthy/at-login","@variable"], (_, v) => v.import("dpopKeyStore", _));
+  main.define("module @tomlarkworthy/atproto", [], async () => runtime.module((await import("/@tomlarkworthy/atproto.js?v=4")).default));
+  main.define("resolvePds", ["module @tomlarkworthy/atproto","@variable"], (_, v) => v.import("resolvePds", _));
+  main.define("module @tomlarkworthy/at-module", [], async () => runtime.module((await import("/@tomlarkworthy/at-module.js?v=4")).default));
+  main.define("identityOf", ["module @tomlarkworthy/at-module","@variable"], (_, v) => v.import("identityOf", _));
   main.define("module @tomlarkworthy/at-write", [], async () => runtime.module((await import("/@tomlarkworthy/at-write.js?v=4")).default));
   main.define("didHost", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("didHost", _));
   main.define("module @tomlarkworthy/jest-expect-standalone", [], async () => runtime.module((await import("/@tomlarkworthy/jest-expect-standalone.js?v=4")).default));

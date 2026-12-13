@@ -1276,7 +1276,20 @@ Helpers:
 - \`parseHandleInput(text)\` — what the handle box runs on every keystroke. Strips \`@\`, pasted bidi marks and \`bsky.app/profile/\` URLs, lowercases (the auth server matches \`login_hint\` verbatim), and returns a message for an email address, and a one-click suggestion for \`alice@bsky\` → \`alice.bsky.social\` or a bare \`alice\`. Cases: \`test_parseHandleInput\`.
 - \`searchActors(q, signal)\` — handle autocomplete from \`public.api.bsky.app\` \`app.bsky.actor.searchActorsTypeahead\`, the host \`resolvePds\` already uses. Returns \`[]\` offline. Picking a suggestion passes its DID to \`startOAuth\`, skipping handle resolution.
 
-The form prefills the last handle that signed in (\`atproto.lastHandle.v1\` in localStorage, kept through sign-out). Enter signs in with OAuth, or with the app password when one is typed. While suggestions are open, Enter picks the highlighted one; for a partial name the first is highlighted.`
+The form prefills the last handle that signed in (\`atproto.lastHandle.v1\` in localStorage, kept through sign-out). Enter signs in with OAuth, or with the app password when one is typed. While suggestions are open, Enter picks the highlighted one; for a partial name the first is highlighted.
+
+The widget signs in with the default scope. To ask for another one, pass your own sign-in. The form then offers no app password, unless \`password\` is true:
+
+\`\`\`js
+loginWidget({
+  signIn: async (handle, {did}) => {}, // called in the click, so it can open the window; an error it throws is shown in the form
+  label: "sign in",                    // the button at rest
+  title: "sign in · atproto",          // the top line of the form
+  submit: "Continue with OAuth",       // the button of the form
+  note: "DID, then bounces to your PDS.", // the end of the line under it
+  password: false                      // offer the app password too
+})
+\`\`\``
 )};
 const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,startOAuth,parseHandleInput,searchActors,describeLoginError,createAppPasswordSession)
 {
@@ -1293,7 +1306,7 @@ const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,st
         handle: '',
         picked: null
     };
-    return () => {
+    return ({label = 'sign in', title = 'sign in · atproto', submit = 'Continue with OAuth', note = 'DID, then bounces to your PDS.', signIn, password = !signIn} = {}) => {
         const root = document.createElement('div');
         root.style.cssText = 'position:relative;display:inline-block;font:14px Inter Tight,system-ui,sans-serif';
         const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -1316,7 +1329,7 @@ const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,st
             } else {
                 rest.innerHTML = `
           <span style="color:${ open ? '#f0c4b4' : '#c54f2b' }">●</span>
-          <span>sign in</span>
+          <span>${ esc(label) }</span>
           <span style="color:${ open ? '#f5efe5' : '#9b8f76' };opacity:.6">${ open ? '\u25B4' : '\u25BE' }</span>`;
                 rest.style.cssText = `
           display:inline-flex;align-items:center;gap:8px;
@@ -1368,7 +1381,7 @@ const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,st
           </div>
           <div style="background:#eaddc6;border:1px solid #d8cdb4;padding:6px 8px;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:10px;color:#7a6f5e;line-height:1.7">
             <div><span style="color:#9b8f76">method</span> ${ esc(method) }</div>
-            <div><span style="color:#9b8f76">scope </span>bundle:read · :write · :delete</div>
+            <div><span style="color:#9b8f76">may write</span> ${ esc([...new Set((currentSession.scopes || []).filter(s => /^(repo|space):/.test(s)).map(s => s.split(/[:?]/)[1].replace('com.lopecode.', '')))].join(', ') || 'any record') }</div>
           </div>
           <button data-act="logout" type="button" style="width:100%;padding:7px 10px;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:10px;letter-spacing:0.04em;text-transform:uppercase;background:transparent;color:#c54f2b;border:1px solid #c54f2b;cursor:pointer">sign out</button>
         </div>`;
@@ -1400,7 +1413,7 @@ const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,st
             wrap.innerHTML = `
         <div style="display:flex;align-items:center;gap:8px;padding:4px 10px;background:#eaddc6;border-bottom:1px solid #d8cdb4;font-family:${ mono };font-size:10px;color:#3a342b">
           <span style="color:#c54f2b">●</span>
-          <span>sign in · atproto</span>
+          <span>${ esc(title) }</span>
           <span data-status style="margin-left:auto;color:#7a6f5e;letter-spacing:0.04em;text-transform:uppercase;font-size:9px">idle</span>
           <span data-act="x" style="color:#9b8f76;margin-left:8px;cursor:pointer;padding:0 4px">×</span>
         </div>
@@ -1420,14 +1433,17 @@ const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,st
             <span style="${ labelStyle }">app password <span style="color:#9b8f76;text-transform:none;letter-spacing:0">(optional, for app-pw login)</span></span>
             <input name="appPassword" type="password" placeholder="xxxx-xxxx-xxxx-xxxx" autocomplete="current-password" style="${ inputStyle }">
           </label>
-          <div data-msg role="alert" style="display:none;font-family:${ mono };font-size:10px;line-height:1.6;border:1px solid #d8cdb4;border-left:3px solid #c54f2b;background:#f5efe5;padding:6px 8px;color:#3a342b"></div>
+          <div data-msg role="alert" style="display:none;font-family:${ mono };font-size:10px;line-height:1.6;border:1px solid #d8cdb4;border-left:3px solid #c54f2b;background:#f5efe5;padding:6px 8px;color:#3a342b;overflow-wrap:anywhere"></div>
           <div style="display:flex;gap:8px">
-            <button data-act="oauth" type="submit" style="flex:1;padding:8px 12px;font-family:Inter Tight,sans-serif;font-size:13px;font-weight:500;background:#1a1814;color:#f5efe5;border:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between"><span>Continue with OAuth</span><span style="font-family:${ mono };font-size:10px;opacity:.7">↵</span></button>
+            <button data-act="oauth" type="submit" style="flex:1;padding:8px 12px;font-family:Inter Tight,sans-serif;font-size:13px;font-weight:500;background:#1a1814;color:#f5efe5;border:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between"><span>${ esc(submit) }</span><span style="font-family:${ mono };font-size:10px;opacity:.7">↵</span></button>
             <button data-act="apppw" type="button" style="padding:8px 12px;font-family:Inter Tight,sans-serif;font-size:13px;background:transparent;color:#3a342b;border:1px solid #d8cdb4;cursor:pointer">App password</button>
           </div>
-          <div style="font-family:${ mono };font-size:10px;color:#9b8f76;line-height:1.6">resolves <span style="color:#3a342b">@handle</span> → DID, then bounces to your PDS. <a href="https://bsky.app/settings/app-passwords" target="_blank" style="color:#1f4fb0">create app password ↗</a></div>
+          <div data-note style="font-family:${ mono };font-size:10px;color:#9b8f76;line-height:1.6">resolves <span style="color:#3a342b">@handle</span> → ${ esc(note) } <a href="https://bsky.app/settings/app-passwords" target="_blank" style="color:#1f4fb0">create app password ↗</a></div>
         </form>`;
             const form = wrap.querySelector('[data-form]');
+            wrap.dataset.atLogin = 'form';
+            if (!password)
+                wrap.querySelectorAll('[name=appPassword], [data-act=apppw], [data-note] a').forEach(el => (el.closest('label') || el).remove());
             const statusEl = wrap.querySelector('[data-status]');
             const msgEl = wrap.querySelector('[data-msg]');
             const hintEl = wrap.querySelector('[data-hint]');
@@ -1456,7 +1472,8 @@ const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,st
             };
             const busy = on => {
                 oauthBtn.disabled = on;
-                apppwBtn.disabled = on;
+                if (apppwBtn)
+                    apppwBtn.disabled = on;
                 input.disabled = on;
             };
             // Hint line under the handle: the parser's message, with its
@@ -1644,7 +1661,9 @@ const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,st
                 const parsed = validated();
                 if (!parsed)
                     return;
-                const popup = window.open('about:blank', 'atproto-oauth', 'width=480,height=720,popup=1');
+                // the caller's is called in the click, so it can open its own window
+                const own = signIn ? (async () => signIn(parsed.value, { did: picked?.did }))() : null;
+                const popup = own || window.open('about:blank', 'atproto-oauth', 'width=480,height=720,popup=1');
                 if (!popup) {
                     showMsg('Popup blocked. Allow popups and try again.', 'err');
                     return;
@@ -1654,6 +1673,11 @@ const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,st
                 closeList();
                 (async () => {
                     try {
+                        if (own) {
+                            await own;
+                            closePop();
+                            return;
+                        }
                         const session = await startOAuth(parsed.value, {
                             popup,
                             did: picked?.did
@@ -1662,7 +1686,7 @@ const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,st
                         storage.rememberHandle(session.handle);
                         $0.value = session;
                     } catch (err) {
-                        showMsg(`OAuth failed: ${ describeLoginError(err, parsed.value) }`, 'err');
+                        showMsg(`${ own ? '' : 'OAuth failed: ' }${ describeLoginError(err, parsed.value) }`, 'err');
                         setStatus('rejected', 'err');
                         busy(false);
                     }
@@ -1699,7 +1723,7 @@ const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,st
             // Enter submits the form: OAuth by default, app password when one is typed.
             form.addEventListener('submit', e => {
                 e.preventDefault();
-                if (form.appPassword.value.trim())
+                if (form.appPassword?.value.trim())
                     startAppPassword();
                 else
                     startOAuthFlow();
@@ -1708,7 +1732,8 @@ const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,st
                 e.preventDefault();
                 startOAuthFlow();
             });
-            apppwBtn.addEventListener('click', startAppPassword);
+            if (apppwBtn)
+                apppwBtn.addEventListener('click', startAppPassword);
             paintHint(parseHandleInput(input.value));
             setTimeout(() => {
                 input.focus();
@@ -2029,7 +2054,10 @@ const _1kwp0ps = function _startOAuth(resolvePds,discoverAuthServer,dpopKeyStore
             const tokens = await tok.res.json();
             // Granted scopes: prefer what the auth server echoes back (some servers
             // narrow), falling back to what we requested.
-            const grantedScopes = String(tokens.scope || scope).split(/\s+/).filter(Boolean);
+            const asked = scope.split(/\s+/), head = s => s.split('?')[0];
+            // A space scope is kept as it was asked: the server writes its own form of it, and a later request
+            // in that form is refused as not declared in the client metadata.
+            const grantedScopes = String(tokens.scope || scope).split(/\s+/).filter(Boolean).map(s => s.startsWith('space:') && asked.find(a => head(a) === head(s)) || s);
             return {
                 did: tokens.sub || did,
                 handle: cleanHandle,
@@ -2505,7 +2533,13 @@ const _loginerr = function _describeLoginError(){return(
         return 'Wrong handle or app password.';
     if (/createSession 429/.test(m))
         return 'Too many attempts. Wait a minute and try again.';
-    return m;
+    if (/invalid_scope/.test(m))
+        return 'Your PDS refused a permission this page asks for, because lopecode.com does not declare it. Your account is fine.';
+    try {
+        return JSON.parse(m.slice(m.indexOf('{'))).error_description || m; // the auth server's own words
+    } catch {
+        return m;
+    }
 }
 )};
 const _tparsehdl = function _test_parseHandleInput(parseHandleInput)
@@ -2553,7 +2587,9 @@ const _tlogerr = function _test_describeLoginError(describeLoginError)
         ['resolveHandle 502', /Could not look up @a\.b/],
         ['plc.directory 404', /Could not look up @a\.b/],
         ['createSession 401: {}', /^Wrong handle or app password/],
-        ['createSession 429: {}', /^Too many attempts/]
+        ['createSession 429: {}', /^Too many attempts/],
+        ['PAR failed (400): {"error":"invalid_scope","error_description":"Scope x is not declared"}', /^Your PDS refused a permission/],
+        ['Token exchange failed (400): {"error":"invalid_grant","error_description":"Code expired"}', /^Code expired$/]
     ];
     for (const [m, re] of want)
         if (!re.test(describeLoginError(new Error(m), 'a.b')))
@@ -35459,12 +35495,582 @@ export default function define(runtime, observer) {
 }</script>
 
 <!-- Bootloader -->
+<script id="@tomlarkworthy/at-module" 
+  type="text/plain"
+  data-mime="application/javascript"
+>
+const _atm_0_0 = function _anonymous(md) {return (md`# Module versions on atproto
+
+Reads and publishes \`com.lopecode.module\` records: one record is one version of one module.
+
+~~~js
+import {publishModules, modulesOf, listRecords} from "@tomlarkworthy/at-module"
+
+// every module in a repository, newest first, with its versions
+modulesOf(await listRecords(did, "com.lopecode.module"))
+
+await publishModules({
+  session, xrpc,          // from @tomlarkworthy/at-login, or a one-time permission
+  modules: [{
+    id: "@you/thing",
+    source,               // the module text, bytes
+    files: [],            // {name, mime, encoding, bytes}
+    imports: ["@a/b"],    // the modules it imports
+    prev: {uri, cid}      // the version it follows, in any repository; leave out for a first version
+  }],
+  pins: new Map([["@a/b", {uri, cid}]]), // the version each import uses
+  known: new Map(),                      // blobs already in the repository, by cid: not uploaded again
+  onProgress: (id, results) => {}        // before each module
+}) // [{id, uri, cid, record}, {id, error}]
+~~~
+
+One refusal does not throw. The module it is about has an \`error\` in the result, as has every module that imports it; the others are published.
+
+A version never changes once it is published. \`prev\` makes the versions of a module a tree: a fork keeps the module's id, lives in your repository, and names the version it came from.`);};
+const _atm_1_0 = function _anonymous(md) {return (md`## Publishing`);};
+const _atm_2_0 = function _publishModules(blobCid,dependenciesFirst,strongRef) {return (async ({session, xrpc, modules, pins = new Map(), known = new Map(), onProgress = () => {}}) => {
+  const call = async (method, headers, body) => {
+    const r = await xrpc(session, "com.atproto.repo." + method, {method: "POST", headers, body});
+    if (!r.ok) {
+      const {error, message} = await r.json().catch(() => ({}));
+      throw new Error(`your PDS refused ${method === "uploadBlob" ? "the upload" : "the record"} (${[r.status, message || error].filter(Boolean).join(", ")})`);
+    }
+    return r.json();
+  };
+  const upload = async (bytes, mime) => {
+    const cid = await blobCid(bytes);
+    if (!known.has(cid)) known.set(cid, (await call("uploadBlob", {"content-type": mime}, bytes)).blob);
+    return known.get(cid);
+  };
+  const at = new Map(pins), results = [];
+  for (const m of dependenciesFirst(modules)) {
+    onProgress(m.id, results);
+    try {
+      const without = m.imports.find((id) => results.some((r) => r.id === id && r.error));
+      if (without) throw new Error(`not published, because ${without}, which it imports, was not`); // else it would pin the version before
+      const attachments = [];
+      for (const f of m.files) attachments.push({name: f.name, encoding: f.encoding, blob: await upload(f.bytes, f.mime)});
+      const record = {
+        $type: "com.lopecode.module",
+        id: m.id,
+        source: await upload(m.source, "text/javascript"),
+        imports: m.imports.map((id) => ({id, ...at.has(id) && {ref: strongRef(at.get(id))}})),
+        attachments,
+        ...m.prev && {prev: strongRef(m.prev)},
+        createdAt: new Date().toISOString()
+      };
+      const {uri, cid} = await call("createRecord", {"content-type": "application/json"},
+        JSON.stringify({repo: session.did, collection: "com.lopecode.module", record}));
+      at.set(m.id, {uri, cid}); // a module published after this one pins the new version
+      results.push({id: m.id, uri, cid, record});
+    } catch (e) { results.push({id: m.id, error: e.message}); }
+  }
+  return results;
+});};
+const _atm_3_0 = function _anonymous(md) {return (md`An import is pinned to the version in \`pins\`. An import nobody has published is named with no version.`);};
+const _atm_4_0 = function _strongRef() {return (({uri, cid}) => ({uri, cid}));};
+const _atm_5_0 = function _dependenciesFirst() {return ((modules) => {
+  const byId = new Map(modules.map((m) => [m.id, m])), done = new Set(), out = [];
+  const visit = (m) => {
+    if (done.has(m.id)) return; // also ends a cycle
+    done.add(m.id);
+    for (const id of m.imports) if (byId.has(id)) visit(byId.get(id));
+    out.push(m);
+  };
+  modules.forEach(visit);
+  return out;
+});};
+const _atm_6_0 = function _anonymous(md) {return (md`A page's script blocks, as \`extractFiles\` of \`@tomlarkworthy/at-write\` lists them, hold each module and its files.`);};
+const _atm_7_0 = function _moduleInFiles() {return ((files, id) => {
+  const source = files.find((f) => f.id === id);
+  if (!source) return null;
+  const {bytes} = source; // a record leaves out the line break that opens a block
+  return {id, source: bytes[0] === 10 ? bytes.subarray(1) : bytes, files: files.filter((f) => f.id.startsWith(id + "/"))
+    .map((f) => ({name: decodeURIComponent(f.id.slice(id.length + 1)), mime: f.mime, encoding: f.encoding, bytes: f.bytes}))};
+});};
+const _atm_8_0 = function _anonymous(md) {return (md`## Reading`);};
+const _atm_9_0 = function _repositories() {return ([
+  "did:plc:4gi7shchl6byhpebkv5qt53d", // root.cloudbrain.social, module records
+  "did:plc:j7nm3lrd5h7fm3sfhcv3lhfv"  // larkworthy.bsky.social, notebooks
+]);};
+const _atm_10_0 = function _modulesOf() {return ((records) => {
+  const byId = new Map();
+  for (const r of records) (byId.get(r.value.id) || byId.set(r.value.id, []).get(r.value.id)).push(r);
+  const newest = (a, b) => a.value.createdAt < b.value.createdAt ? 1 : -1;
+  return [...byId].map(([id, versions]) => ({id, versions: versions.sort(newest)})).sort((a, b) => newest(a.versions[0], b.versions[0]));
+});};
+const _atm_11_0 = function _newestVersion(repositories,listRecords) {return (async (id, dids = repositories) => {
+  const records = (await Promise.all(dids.map((did) => listRecords(did, "com.lopecode.module")))).flat().filter((r) => r.value.id === id);
+  return records.length ? records.reduce((a, b) => a.value.createdAt > b.value.createdAt ? a : b) : null;
+});};
+const _atm_12_0 = function _getModuleRecord(parseAtUri,getRecord) {return (async (uri) => {
+  const {collection} = parseAtUri(uri);
+  if (collection !== "com.lopecode.module") throw new Error("That is a " + collection + " record, not a module");
+  return getRecord(uri);
+});};
+const _atm_13_0 = function _getRecord(parseAtUri,getJson,pdsOf,URLSearchParams) {return (async (uri) => {
+  const {did, collection, rkey} = parseAtUri(uri);
+  return getJson(`${await pdsOf(did)}/xrpc/com.atproto.repo.getRecord?${new URLSearchParams({repo: did, collection, rkey})}`);
+});};
+const _atm_14_0 = function _listRecords(pdsOf,getJson,URLSearchParams) {return (async (did, collection) => {
+  const pds = await pdsOf(did), seen = new Map();
+  let cursor;
+  do {
+    const page = await getJson(`${pds}/xrpc/com.atproto.repo.listRecords?${new URLSearchParams({repo: did, collection, limit: 100, ...(cursor && {cursor})})}`);
+    const before = seen.size;
+    for (const r of page.records) seen.set(r.uri, r);
+    cursor = seen.size > before ? page.cursor : null; // a page of only repeats ends the list
+  } while (cursor);
+  return [...seen.values()];
+});};
+const _atm_15_0 = function _parseAtUri() {return ((uri) => {
+  const m = /^at:\/\/([^/\s]+)\/([a-zA-Z0-9.-]+)\/([^/\s]+)$/.exec(String(uri).trim());
+  if (!m) throw new Error("Not a record address: " + uri);
+  return {did: m[1], collection: m[2], rkey: m[3]};
+});};
+const _atm_16_0 = function _tidDate() {return ((tid) => new Date(Number([...tid].reduce((n, c) => n * 32n + BigInt("234567abcdefghijklmnopqrstuvwxyz".indexOf(c)), 0n) >> 10n) / 1000));};
+const _atm_17_0 = function _identityOf(getJson) {
+  const known = new Map();
+  return (did) => {
+    const web = /^did:web:([a-z0-9.-]+)$/.exec(did);
+    if (!web && !/^did:plc:[a-z2-7]{24}$/.test(did)) return Promise.reject(new Error("Not a did:plc or did:web: " + did));
+    if (!known.has(did)) known.set(did, getJson(web ? `https://${web[1]}/.well-known/did.json` : "https://plc.directory/" + did)
+      .then((doc) => ({pds: doc.service.find((s) => s.id.endsWith("#atproto_pds")).serviceEndpoint, handle: doc.alsoKnownAs?.[0]?.replace("at://", "") || did}))
+      .catch((e) => { known.delete(did); throw e; }));
+    return known.get(did);
+  };
+};
+const _atm_18_0 = function _pdsOf(identityOf) {return (async (did) => (await identityOf(did)).pds);};
+const _atm_19_0 = function _getJson() {return (async (url) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${new URL(url).host} answered ${r.status}`);
+  return r.json();
+});};
+const _atm_20_0 = function _getBlob(pdsOf,URLSearchParams,blobCid) {return (async (did, cid) => {
+  const r = await fetch(`${await pdsOf(did)}/xrpc/com.atproto.sync.getBlob?${new URLSearchParams({did, cid})}`);
+  if (!r.ok) throw new Error(`Blob ${cid} answered ${r.status}`);
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  if (await blobCid(bytes) !== cid) throw new Error(`Blob ${cid} does not match its hash`);
+  return bytes;
+});};
+const _atm_21_0 = function _blobText(getBlob) {return (async (did, cid) => new TextDecoder().decode(await getBlob(did, cid)));};
+const _atm_22_0 = function _blobCid() {return (async (bytes) => { // CIDv1, raw codec, sha-256: the address a repository gives a blob
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  const bits = [1, 0x55, 0x12, 32, ...hash].map((b) => b.toString(2).padStart(8, "0")).join("");
+  return "b" + bits.match(/.{1,5}/g).map((g) => "abcdefghijklmnopqrstuvwxyz234567"[parseInt(g.padEnd(5, "0"), 2)]).join("");
+});};
+const _atm_23_0 = function _anonymous(md) {return (md`A library record leaves out the line break that opens a module's script block and a notebook keeps it, so a text is looked up in each form.`);};
+const _atm_24_0 = function _textCids(blobCid) {return ((text) => Promise.all([...new Set([text.replace(/^\n/, ""), text.replace(/^\n|\n$/g, ""), text])]
+  .map((t) => blobCid(new TextEncoder().encode(t)))));};
+const _atm_25_0 = function _anonymous(md) {return (md`## Tests`);};
+const _atm_26_0 = async function _test_publishModules_pins_dependencies_and_names_prev(Response,blobCid,publishModules,expect) {
+  const calls = [], text = (s) => new TextEncoder().encode(s);
+  const xrpc = async (session, path, init) => {
+    calls.push([path.split(".").pop(), init.body]);
+    return new Response(JSON.stringify(path.endsWith("uploadBlob") ? {blob: {ref: {$link: await blobCid(init.body)}}} : {uri: "at://me/m/" + calls.length, cid: "c" + calls.length}));
+  };
+  const prev = {uri: "at://them/m/1", cid: "p", other: 1};
+  const results = await publishModules({session: {did: "me"}, xrpc, pins: new Map([["@t/old", {uri: "at://x", cid: "x"}]]), modules: [
+    {id: "@t/a", source: text("a"), files: [{name: "f", mime: "text/plain", encoding: "text", bytes: text("same")}], imports: ["@t/b", "@t/old", "@t/none"], prev},
+    {id: "@t/b", source: text("b"), files: [{name: "g", mime: "text/plain", encoding: "text", bytes: text("same")}], imports: []}]});
+  expect(results.map((r) => r.id)).toEqual(["@t/b", "@t/a"]);
+  const a = results[1].record;
+  expect(a.imports).toEqual([{id: "@t/b", ref: {uri: results[0].uri, cid: results[0].cid}}, {id: "@t/old", ref: {uri: "at://x", cid: "x"}}, {id: "@t/none"}]);
+  expect(a.prev).toEqual({uri: "at://them/m/1", cid: "p"});
+  expect(results[0].record.prev).toBe(undefined);
+  expect(calls.filter(([m]) => m === "uploadBlob").length).toBe(3); // the file they share goes up once
+  return "ok";
+};
+const _atm_27_0 = async function _test_publishModules_goes_on_after_a_refusal(Response,publishModules,expect) {
+  const xrpc = async (session, path, init) => path.endsWith("uploadBlob") && init.body.length > 1
+    ? new Response(JSON.stringify({message: "too large"}), {status: 413}) : new Response(JSON.stringify({blob: {}, uri: "u", cid: "c"}));
+  const results = await publishModules({session: {did: "me"}, xrpc, modules: ["big", "x"].map((s) => ({id: "@t/" + s, source: new TextEncoder().encode(s), files: [], imports: []}))});
+  expect(results[0].error).toBe("your PDS refused the upload (413, too large)");
+  expect(results[1].uri).toBe("u");
+  const chain = await publishModules({session: {did: "me"}, xrpc, modules: [["big", []], ["x", ["@t/big"]], ["y", ["@t/x"]]].map(([s, imports]) => ({id: "@t/" + s, source: new TextEncoder().encode(s), files: [], imports}))});
+  expect(chain.map((r) => !!r.error)).toEqual([true, true, true]); // no version pins the one before a refused one
+  return "ok";
+};
+const _atm_28_0 = function _test_dependenciesFirst_ends_on_a_cycle(dependenciesFirst,expect) {
+  const order = dependenciesFirst([{id: "a", imports: ["b"]}, {id: "b", imports: ["a", "c"]}, {id: "c", imports: []}]);
+  expect(order.map((m) => m.id)).toEqual(["c", "b", "a"]);
+  return "ok";
+};
+const _atm_29_0 = function _test_moduleInFiles_takes_the_files_of_one_module(moduleInFiles,expect) {
+  const f = (id, text) => ({id, mime: "text/plain", encoding: "text", bytes: new TextEncoder().encode(text)});
+  const m = moduleInFiles([f("@t/a", "\nsrc\n"), f("@t/a/x%20y.txt", "1"), f("@t/ab/z", "2")], "@t/a");
+  expect(new TextDecoder().decode(m.source)).toBe("src\n");
+  expect(m.files.map((x) => x.name)).toEqual(["x y.txt"]);
+  expect(moduleInFiles([], "@t/a")).toBe(null);
+  return "ok";
+};
+const _atm_30_0 = function _test_modulesOf_puts_the_newest_first(modulesOf,expect) {
+  const r = (id, createdAt) => ({value: {id, createdAt}});
+  const list = modulesOf([r("a", "1"), r("b", "2"), r("a", "3")]);
+  expect(list.map((m) => [m.id, m.versions.map((v) => v.value.createdAt).join()])).toEqual([["a", "3,1"], ["b", "2"]]);
+  return "ok";
+};
+const _atm_31_0 = async function _test_textCids_matches_a_published_cid(expect,textCids) {
+  const hello = "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq"; // sha-256 of "hello" as a raw CIDv1, from Python's hashlib
+  expect(await textCids("\nhello\n")).toContain(hello);
+  expect(await textCids("hello!")).not.toContain(hello);
+  return "ok";
+};
+const _atm_32_0 = function _test_parseAtUri_and_tidDate(parseAtUri,expect,tidDate) {
+  const {did, collection, rkey} = parseAtUri("at://did:plc:4gi7shchl6byhpebkv5qt53d/com.lopecode.module/3n4hob4rpgs6p");
+  expect([did, collection]).toEqual(["did:plc:4gi7shchl6byhpebkv5qt53d", "com.lopecode.module"]);
+  expect(tidDate(rkey).toISOString().slice(0, 10)).toBe("2026-12-12");
+  expect(() => parseAtUri("@user/module")).toThrow();
+  return "ok";
+};
+
+export default function define(runtime, observer) {
+  const main = runtime.module();
+  const $def = (pid, name, deps, fn) => {
+    main.variable(observer(name)).define(name, deps, fn).pid = pid;
+  };
+  $def("_atm_0_0", null, ["md"], _atm_0_0);
+  $def("_atm_1_0", null, ["md"], _atm_1_0);
+  $def("_atm_2_0", "publishModules", ["blobCid","dependenciesFirst","strongRef"], _atm_2_0);
+  $def("_atm_3_0", null, ["md"], _atm_3_0);
+  $def("_atm_4_0", "strongRef", [], _atm_4_0);
+  $def("_atm_5_0", "dependenciesFirst", [], _atm_5_0);
+  $def("_atm_6_0", null, ["md"], _atm_6_0);
+  $def("_atm_7_0", "moduleInFiles", [], _atm_7_0);
+  $def("_atm_8_0", null, ["md"], _atm_8_0);
+  $def("_atm_9_0", "repositories", [], _atm_9_0);
+  $def("_atm_10_0", "modulesOf", [], _atm_10_0);
+  $def("_atm_11_0", "newestVersion", ["repositories","listRecords"], _atm_11_0);
+  $def("_atm_12_0", "getModuleRecord", ["parseAtUri","getRecord"], _atm_12_0);
+  $def("_atm_13_0", "getRecord", ["parseAtUri","getJson","pdsOf","URLSearchParams"], _atm_13_0);
+  $def("_atm_14_0", "listRecords", ["pdsOf","getJson","URLSearchParams"], _atm_14_0);
+  $def("_atm_15_0", "parseAtUri", [], _atm_15_0);
+  $def("_atm_16_0", "tidDate", [], _atm_16_0);
+  $def("_atm_17_0", "identityOf", ["getJson"], _atm_17_0);
+  $def("_atm_18_0", "pdsOf", ["identityOf"], _atm_18_0);
+  $def("_atm_19_0", "getJson", [], _atm_19_0);
+  $def("_atm_20_0", "getBlob", ["pdsOf","URLSearchParams","blobCid"], _atm_20_0);
+  $def("_atm_21_0", "blobText", ["getBlob"], _atm_21_0);
+  $def("_atm_22_0", "blobCid", [], _atm_22_0);
+  $def("_atm_23_0", null, ["md"], _atm_23_0);
+  $def("_atm_24_0", "textCids", ["blobCid"], _atm_24_0);
+  $def("_atm_25_0", null, ["md"], _atm_25_0);
+  $def("_atm_26_0", "test_publishModules_pins_dependencies_and_names_prev", ["Response","blobCid","publishModules","expect"], _atm_26_0);
+  $def("_atm_27_0", "test_publishModules_goes_on_after_a_refusal", ["Response","publishModules","expect"], _atm_27_0);
+  $def("_atm_28_0", "test_dependenciesFirst_ends_on_a_cycle", ["dependenciesFirst","expect"], _atm_28_0);
+  $def("_atm_29_0", "test_moduleInFiles_takes_the_files_of_one_module", ["moduleInFiles","expect"], _atm_29_0);
+  $def("_atm_30_0", "test_modulesOf_puts_the_newest_first", ["modulesOf","expect"], _atm_30_0);
+  $def("_atm_31_0", "test_textCids_matches_a_published_cid", ["expect","textCids"], _atm_31_0);
+  $def("_atm_32_0", "test_parseAtUri_and_tidDate", ["parseAtUri","expect","tidDate"], _atm_32_0);
+  main.define("module @tomlarkworthy/jest-expect-standalone", [], async () => runtime.module((await import("/@tomlarkworthy/jest-expect-standalone.js?v=4")).default));
+  main.define("expect", ["module @tomlarkworthy/jest-expect-standalone","@variable"], (_, v) => v.import("expect", _));
+  return main;
+}
+</script>
+<script id="@tomlarkworthy/at-session" 
+  type="text/plain"
+  data-mime="application/javascript"
+>
+const _ats_0_0 = function _anonymous(md) {return (md`# Private sessions
+
+Keeps a notebook you are working on in your own atproto repository, where only you and the apps you allow can read it.
+
+~~~js
+import {sessionStore, localSessions, allowSessions} from "@tomlarkworthy/at-session"
+
+const store = sessionStore({session, xrpc}); // both from @tomlarkworthy/at-login
+const {cid} = await store.save({id, html, title, from, changed, seen}); // seen: the cid of the last save you know of
+await store.list();   // newest first
+await store.open(id); // {html, cid, value}
+await store.remove(id);
+~~~
+
+\`save\` throws an error with the code \`Conflict\` when the stored session is not the one named by \`seen\`. A session is one page, compressed, so every save uploads the whole page.
+
+This is access control and not encryption: the PDS can read a session. It needs the sign-in window; an app password cannot do it.`);};
+const _ats_1_0 = function _sessionType() {return ("com.lopecode.session");};
+const _ats_2_0 = function _sessionScope(sessionType) {return (`space:${sessionType}?collection=${sessionType}&action=read&action=create&action=update&action=delete&manage=create&manage=delete`);};
+const _ats_3_0 = function _canStore(sessionType) {return ((session) => session?.authType === "oauth" && (session.scopes || []).some((s) => s.startsWith("space:" + sessionType)));};
+const _ats_4_0 = function _anonymous(md) {return (md`## The store`);};
+const _ats_5_0 = function _sessionStore(sessionType,URLSearchParams,gzip,gunzip) {return (({session, xrpc}) => {
+  const space = `at:space/${session.did}/${sessionType}/drafts`, all = {space, repo: session.did, collection: sessionType};
+  const refuse = async (r) => {
+    const {error, message} = await r.json().catch(() => ({}));
+    throw Object.assign(new Error(message || error || "your PDS answered " + r.status), {code: error, status: r.status});
+  };
+  const get = async (method, params) => {
+    const r = await xrpc(session, `com.atproto.space.${method}?${new URLSearchParams(params)}`, {method: "GET"});
+    return r.ok ? r : refuse(r);
+  };
+  const post = async (nsid, body, type = "application/json") => {
+    const r = await xrpc(session, nsid, {method: "POST", headers: {"content-type": type}, body: type === "application/json" ? JSON.stringify(body) : body});
+    return r.ok ? r.json().catch(() => ({})) : refuse(r);
+  };
+  const missing = (otherwise) => (e) => { if (/^(Record|Space|Repo)NotFound$/.test(e.code)) return otherwise; throw e; };
+  const head = (rkey) => get("getRecord", {...all, rkey}).then((r) => r.json()).catch(missing(null));
+  const put = (rkey, record) => post("com.atproto.space.putRecord", {...all, rkey, record, validate: false});
+  return {
+    head,
+    list: async () => {
+      const {records} = await get("listRecords", {...all, limit: 1000}).then((r) => r.json()).catch(missing({records: []}));
+      return records.map(({rkey, cid, value}) => ({id: rkey, cid, ...value})).sort((a, b) => a.savedAt < b.savedAt ? 1 : -1);
+    },
+    save: async ({id, html, title = "", from = null, changed = [], seen = null}) => {
+      const stored = await head(id);
+      if (stored && stored.cid !== seen) throw Object.assign(new Error("changed elsewhere"), {code: "Conflict", savedAt: stored.value.savedAt});
+      const bytes = await gzip(html);
+      const {blob} = await post("com.atproto.repo.uploadBlob", bytes, "application/gzip");
+      const now = await head(id); // the upload takes seconds
+      if (now && now.cid !== stored?.cid) throw Object.assign(new Error("changed elsewhere"), {code: "Conflict", savedAt: now.value.savedAt});
+      const savedAt = new Date().toISOString();
+      const record = {$type: sessionType, title, changed, size: html.length, page: blob, savedAt, createdAt: stored?.value.createdAt || savedAt, ...from && {from}};
+      const {cid} = await put(id, record).catch(async (e) => {
+        if (e.code !== "SpaceNotFound") throw e;
+        await post("com.atproto.space.createSpace", {spaceType: sessionType, skey: "drafts", policy: {$type: "com.atproto.personalspace.policy"}});
+        return put(id, record);
+      });
+      return {cid, savedAt};
+    },
+    open: async (id) => {
+      const stored = await head(id);
+      if (!stored) throw Object.assign(new Error("No session " + id), {code: "RecordNotFound"});
+      const r = await get("getBlob", {space, repo: session.did, cid: stored.value.page.ref.$link});
+      return {html: await gunzip(await r.arrayBuffer()), cid: stored.cid, value: stored.value};
+    },
+    remove: (rkey) => post("com.atproto.space.deleteRecord", {...all, rkey})
+  };
+});};
+const _ats_6_0 = function _anonymous(md) {return (md`Two tabs that save in the same instant can both pass the check. The second one wins, and the first is told at its next save. Each tab also keeps its page in this browser.`);};
+const _ats_7_0 = function _gzip(Response,CompressionStream) {return (async (text) => new Uint8Array(await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer()));};
+const _ats_8_0 = function _gunzip(Response,DecompressionStream) {return ((bytes) => new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text());};
+const _ats_9_0 = function _newSessionId() {return (() => {
+  const us = BigInt(Date.now()) * 1000n + BigInt(Math.floor(Math.random() * 1000));
+  let v = us << 10n | BigInt(Math.floor(Math.random() * 1024)), s = "";
+  for (let i = 0; i < 13; i++, v >>= 5n) s = "234567abcdefghijklmnopqrstuvwxyz"[Number(v & 31n)] + s;
+  return s;
+});};
+const _ats_10_0 = function _anonymous(md) {return (md`## This browser
+
+A page is kept here at every save, signed in or not. \`/session/<id>\` on lopecode.com opens the copy kept here, so the names of the database and its stores are part of that address's contract (\`brain-x-lopecode\`).`);};
+const _ats_11_0 = function _localSessions(indexedDB) {
+  const run = async (mode, fn) => {
+    const db = await new Promise((ok, no) => {
+      const r = indexedDB.open("lopecode-sessions", 1);
+      r.onupgradeneeded = () => { r.result.createObjectStore("pages"); r.result.createObjectStore("info"); };
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => no(r.error);
+    });
+    try {
+      return await new Promise((ok, no) => {
+        const t = db.transaction(["pages", "info"], mode), done = fn(t.objectStore("pages"), t.objectStore("info"));
+        t.oncomplete = () => ok(done?.());
+        t.onerror = t.onabort = () => no(t.error);
+      });
+    } finally { db.close(); }
+  };
+  return {
+    put: (id, {html, ...info}) => run("readwrite", (pages, infos) => { pages.put(html, id); infos.put({...info, id, size: html.length}, id); }), // info: {title, from, changed, savedAt, cid, unsaved}
+    get: (id) => run("readonly", (pages, infos) => { const html = pages.get(id), info = infos.get(id); return () => info.result && {...info.result, html: html.result}; }),
+    list: () => run("readonly", (pages, infos) => { const all = infos.getAll(); return () => all.result; }), // without the pages
+    remove: (id) => run("readwrite", (pages, infos) => { pages.delete(id); infos.delete(id); })
+  };
+};
+const _ats_12_0 = function _anonymous(md) {return (md`## Permission
+
+A sign-in that may keep sessions may do nothing else. A publish asks for its own permission, uses it once and drops it.`);};
+const _ats_13_0 = function _allowSessions(ownPlaceOnly,startOAuth,sessionScope,storage,$0) {return (async ({handle, did, popup}) => {
+  ownPlaceOnly({handle, did: did || "did:none:none"}, popup);
+  const fresh = await startOAuth(handle, {did, popup, scope: ["atproto", "blob:*/*", sessionScope].join(" ")});
+  storage.save(fresh);
+  storage.rememberHandle(fresh.handle);
+  $0.value = fresh;
+  return fresh;
+});};
+const _ats_14_0 = function _withPermission(ownPlaceOnly,xrpc,startOAuth,dpopKeyStore,dpopFetch) {return (async ({session, scopes, popup}, act) => {
+  ownPlaceOnly(session, popup);
+  if (session.authType !== "oauth") return act({session, xrpc}); // an app password may write any public record
+  const once = await startOAuth(session.handle, {did: session.did, popup, scope: ["atproto", ...scopes].join(" ")});
+  try {
+    if (once.did !== session.did) throw new Error("That was another account. Nothing was changed.");
+    const stored = await dpopKeyStore.get(once.dpopKeyId), keys = stored.keyPair || stored;
+    let nonce = once.dpopNonce;
+    return await act({session: once, xrpc: async (s, path, init = {}) => {
+      const {res, nonce: next} = await dpopFetch(keys, `${s.pds}/xrpc/${path}`, init, {initialNonce: nonce, accessToken: s.accessJwt});
+      nonce = next || nonce;
+      return res;
+    }});
+  } finally { await dpopKeyStore.delete(once.dpopKeyId).catch(() => {}); } // the token works only with this key
+});};
+const _ats_15_0 = function _ownPlaceOnly(isOwnPlace,location) {return ((session, popup) => { if (!isOwnPlace(location, session)) { popup?.close(); throw new Error("Sign in on your own site, not on this page."); } });};
+const _ats_16_0 = function _openPopup() {return (() => window.open("about:blank", "atproto-oauth", "width=480,height=720,popup=1"));};
+const _ats_17_0 = function _anonymous(md) {return (md`## Places
+
+A notebook runs with whatever its site is allowed, so your sign-in is kept only on your own site, or in a file on your machine. On another author's page your edits are handed to your own site first. Your site is your handle with \`.\` written \`-\` and \`-\` written \`--\`: \`alice.bsky.social\` has \`alice-bsky-social.lopecode.com\`.`);};
+const _ats_18_0 = function _bringHere(localSessions,newSessionId) {return (async (store, id, browser = localSessions) => { // the stored session, into this browser; edits made here and not stored are kept beside it
+  const here = await browser.get(id), stored = store && await store.head(id);
+  if (!stored) { if (here) return here; throw Object.assign(new Error("No session " + id), {code: "RecordNotFound"}); }
+  if (here && here.cid === stored.cid) return here;
+  if (here?.unsaved) await browser.put(newSessionId(), {...here, cid: null, title: here.title + " (older copy)"});
+  const {html, cid, value} = await store.open(id), page = {html, cid, title: value.title, from: value.from, changed: value.changed, savedAt: value.savedAt};
+  await browser.put(id, page);
+  return page;
+});};
+const _ats_19_0 = function _hostsOf(didHost) {return (({did, handle}) => { // the last one is the one to send people to
+  const label = handle && !handle.startsWith("did:") ? handle.toLowerCase().replaceAll("-", "--").replaceAll(".", "-") : "";
+  return [didHost(did), ...label && label.length <= 63 ? [label + ".lopecode.com"] : []];
+});};
+const _ats_20_0 = function _isOwnPlace(hostsOf) {return (({protocol, hostname}, session) => protocol === "file:" || /^(localhost|127\.0\.0\.1)$/.test(hostname) || !!session && hostsOf(session).includes(hostname));};
+const _ats_21_0 = function _handOver(hostsOf,removeEventListener,addEventListener) {return (({popup, to, page, signal}) => new Promise((ok, no) => { // page: {html, title, from, changed}
+  if (!popup) return no(new Error("The browser blocked the window."));
+  const hosts = hostsOf(to).map((h) => "https://" + h);
+  const onMessage = (e) => {
+    if (e.source !== popup || !hosts.includes(e.origin)) return;
+    if (e.data?.lopecode === "send me the session") popup.postMessage({lopecode: "session", page}, e.origin);
+    if (e.data?.lopecode === "kept") { clearInterval(watch); removeEventListener("message", onMessage); ok(); }
+  };
+  addEventListener("message", onMessage);
+  const stop = (why) => { clearInterval(watch); removeEventListener("message", onMessage); no(why); };
+  const watch = setInterval(() => { if (popup.closed) stop(new Error("the window was closed before it kept the page")); }, 1000); // a window of another site sends no event when it closes
+  signal?.addEventListener("abort", () => stop(signal.reason));
+  popup.location.href = hosts.at(-1) + "/sessions?receive=1";
+}));};
+const _ats_22_0 = function _receiveSession(removeEventListener,addEventListener) {return (() => new Promise((ok) => { // in the window handOver opened
+  const onMessage = (e) => {
+    const page = e.source === window.opener && e.data?.lopecode === "session" && e.data.page;
+    if (!page || typeof page.html !== "string") return;
+    removeEventListener("message", onMessage);
+    ok({page, host: new URL(e.origin).host, kept: () => window.opener?.postMessage({lopecode: "kept"}, e.origin)});
+  };
+  addEventListener("message", onMessage);
+  window.opener?.postMessage({lopecode: "send me the session"}, "*"); // says only that this window is ready
+}));};
+const _ats_23_0 = function _anonymous(md) {return (md`## Tests`);};
+const _ats_24_0 = function _fakeSpace(Response,URLSearchParams) {return (() => { // a PDS's space calls, in memory
+  let space = false, n = 0;
+  const records = new Map(), blobs = new Map(), calls = [];
+  const answer = (body, status = 200) => new Response(body instanceof Uint8Array ? body : JSON.stringify(body), {status});
+  const fail = (error) => answer({error}, 400);
+  const xrpc = async (session, path, {body}) => {
+    const [nsid, query] = path.split("?"), method = nsid.split(".").pop(), p = query ? Object.fromEntries(new URLSearchParams(query)) : typeof body === "string" ? JSON.parse(body) : null;
+    calls.push(method);
+    if (method === "uploadBlob") { blobs.set("b" + ++n, body); return answer({blob: {ref: {$link: "b" + n}}}); }
+    if (method === "createSpace") { space = true; return answer({}); }
+    if (!space) return fail("SpaceNotFound");
+    if (method === "putRecord") { records.set(p.rkey, {rkey: p.rkey, cid: "c" + ++n, value: p.record}); return answer({cid: "c" + n}); }
+    if (method === "getRecord") return records.has(p.rkey) ? answer(records.get(p.rkey)) : fail("RecordNotFound");
+    if (method === "listRecords") return answer({records: [...records.values()]});
+    if (method === "getBlob") return answer(blobs.get(p.cid));
+    if (method === "deleteRecord") { records.delete(p.rkey); return answer({}); }
+  };
+  return {xrpc, calls};
+});};
+const _ats_25_0 = async function _test_sessionStore_saves_lists_opens_and_removes(fakeSpace,sessionStore,expect) {
+  const {xrpc} = fakeSpace(), store = sessionStore({session: {did: "did:plc:me"}, xrpc});
+  expect(await store.list()).toEqual([]);
+  const a = await store.save({id: "s1", html: "<p>é one", title: "One", from: {uri: "at://x"}, changed: ["@t/a"]});
+  await store.save({id: "s1", html: "<p>two", title: "One", seen: a.cid});
+  const {html, value} = await store.open("s1");
+  expect([html, value.title, value.size]).toEqual(["<p>two", "One", 6]);
+  expect((await store.list()).map((s) => s.id)).toEqual(["s1"]);
+  await store.remove("s1");
+  expect(await store.list()).toEqual([]);
+  return "ok";
+};
+const _ats_26_0 = async function _test_sessionStore_refuses_a_save_over_a_newer_one(fakeSpace,sessionStore,expect) {
+  const {xrpc, calls} = fakeSpace(), store = sessionStore({session: {did: "did:plc:me"}, xrpc});
+  const first = await store.save({id: "s", html: "1"});
+  await store.save({id: "s", html: "2", seen: first.cid});
+  const error = await store.save({id: "s", html: "3", seen: first.cid}).catch((e) => e);
+  expect(error.code).toBe("Conflict");
+  expect((await store.open("s")).html).toBe("2");
+  expect((await store.save({id: "s", html: "3"}).catch((e) => e)).code).toBe("Conflict"); // one that has seen nothing
+  expect(calls.filter((c) => c === "createSpace").length).toBe(1);
+  return "ok";
+};
+const _ats_27_0 = async function _test_sessionStore_names_a_pds_with_no_private_records(Response,expect,sessionStore) {
+  const xrpc = async () => new Response(JSON.stringify({error: "MethodNotImplemented", message: "Method Not Implemented"}), {status: 501});
+  expect((await sessionStore({session: {did: "did:plc:me"}, xrpc}).save({id: "s", html: "1"}).catch((e) => e)).code).toBe("MethodNotImplemented");
+  return "ok";
+};
+const _ats_28_0 = async function _test_bringHere_keeps_edits_that_were_not_stored_beside_the_stored_page(expect,bringHere) {
+  const pages = new Map([["s", {html: "mine", title: "T", cid: "old", unsaved: true}]]), browser = {get: async (id) => pages.get(id), put: async (id, page) => { pages.set(id, page); }};
+  const value = {title: "T", changed: [], savedAt: "2026-12-01"}, store = {head: async () => ({cid: "new", value}), open: async () => ({html: "theirs", cid: "new", value})};
+  expect((await bringHere(store, "s", browser)).html).toBe("theirs");
+  expect([...pages.values()].map((p) => [p.html, p.title, p.cid])).toEqual([["theirs", "T", "new"], ["mine", "T (older copy)", null]]);
+  expect((await bringHere(null, "s", browser)).html).toBe("theirs");
+  expect((await bringHere(null, "none", browser).catch((e) => e)).code).toBe("RecordNotFound");
+  return "ok";
+};
+const _ats_29_0 = function _test_isOwnPlace_is_false_on_another_authors_site(isOwnPlace,expect) {
+  const me = {did: "did:plc:abc", handle: "a-b.example.com"}, at = (hostname, protocol = "https:") => isOwnPlace({protocol, hostname}, me);
+  expect([at("a--b-example-com.lopecode.com"), at("did-plc-abc.lopecode.com"), at("localhost"), at("", "file:")]).toEqual([true, true, true, true]);
+  expect([at("other-example-com.lopecode.com"), at("lopecode.com"), at("a-b-example-com.lopecode.com"), isOwnPlace({protocol: "https:", hostname: "x.lopecode.com"}, null)]).toEqual([false, false, false, false]);
+  return "ok";
+};
+const _ats_30_0 = async function _test_newSessionId_sorts_by_time(newSessionId,Promises,expect) {
+  const a = newSessionId();
+  await Promises.delay(3);
+  const b = newSessionId();
+  expect([a.length, a < b, /^[2-7a-z]{13}$/.test(a)]).toEqual([13, true, true]);
+  return "ok";
+};
+
+export default function define(runtime, observer) {
+  const main = runtime.module();
+  const $def = (pid, name, deps, fn) => {
+    main.variable(observer(name)).define(name, deps, fn).pid = pid;
+  };
+  $def("_ats_0_0", null, ["md"], _ats_0_0);
+  $def("_ats_1_0", "sessionType", [], _ats_1_0);
+  $def("_ats_2_0", "sessionScope", ["sessionType"], _ats_2_0);
+  $def("_ats_3_0", "canStore", ["sessionType"], _ats_3_0);
+  $def("_ats_4_0", null, ["md"], _ats_4_0);
+  $def("_ats_5_0", "sessionStore", ["sessionType","URLSearchParams","gzip","gunzip"], _ats_5_0);
+  $def("_ats_6_0", null, ["md"], _ats_6_0);
+  $def("_ats_7_0", "gzip", ["Response","CompressionStream"], _ats_7_0);
+  $def("_ats_8_0", "gunzip", ["Response","DecompressionStream"], _ats_8_0);
+  $def("_ats_9_0", "newSessionId", [], _ats_9_0);
+  $def("_ats_10_0", null, ["md"], _ats_10_0);
+  $def("_ats_11_0", "localSessions", ["indexedDB"], _ats_11_0);
+  $def("_ats_12_0", null, ["md"], _ats_12_0);
+  $def("_ats_13_0", "allowSessions", ["ownPlaceOnly","startOAuth","sessionScope","storage","mutable currentSession"], _ats_13_0);
+  $def("_ats_14_0", "withPermission", ["ownPlaceOnly","xrpc","startOAuth","dpopKeyStore","dpopFetch"], _ats_14_0);
+  $def("_ats_15_0", "ownPlaceOnly", ["isOwnPlace","location"], _ats_15_0);
+  $def("_ats_16_0", "openPopup", [], _ats_16_0);
+  $def("_ats_17_0", null, ["md"], _ats_17_0);
+  $def("_ats_18_0", "bringHere", ["localSessions","newSessionId"], _ats_18_0);
+  $def("_ats_19_0", "hostsOf", ["didHost"], _ats_19_0);
+  $def("_ats_20_0", "isOwnPlace", ["hostsOf"], _ats_20_0);
+  $def("_ats_21_0", "handOver", ["hostsOf","removeEventListener","addEventListener"], _ats_21_0);
+  $def("_ats_22_0", "receiveSession", ["removeEventListener","addEventListener"], _ats_22_0);
+  $def("_ats_23_0", null, ["md"], _ats_23_0);
+  $def("_ats_24_0", "fakeSpace", ["Response","URLSearchParams"], _ats_24_0);
+  $def("_ats_25_0", "test_sessionStore_saves_lists_opens_and_removes", ["fakeSpace","sessionStore","expect"], _ats_25_0);
+  $def("_ats_26_0", "test_sessionStore_refuses_a_save_over_a_newer_one", ["fakeSpace","sessionStore","expect"], _ats_26_0);
+  $def("_ats_27_0", "test_sessionStore_names_a_pds_with_no_private_records", ["Response","expect","sessionStore"], _ats_27_0);
+  $def("_ats_28_0", "test_bringHere_keeps_edits_that_were_not_stored_beside_the_stored_page", ["expect","bringHere"], _ats_28_0);
+  $def("_ats_29_0", "test_isOwnPlace_is_false_on_another_authors_site", ["isOwnPlace","expect"], _ats_29_0);
+  $def("_ats_30_0", "test_newSessionId_sorts_by_time", ["newSessionId","Promises","expect"], _ats_30_0);
+  main.define("module @tomlarkworthy/at-login", [], async () => runtime.module((await import("/@tomlarkworthy/at-login.js?v=4")).default));
+  main.define("mutable currentSession", ["module @tomlarkworthy/at-login","@variable"], (_, v) => v.import("mutable currentSession", _));
+  main.define("xrpc", ["module @tomlarkworthy/at-login","@variable"], (_, v) => v.import("xrpc", _));
+  main.define("startOAuth", ["module @tomlarkworthy/at-login","@variable"], (_, v) => v.import("startOAuth", _));
+  main.define("storage", ["module @tomlarkworthy/at-login","@variable"], (_, v) => v.import("storage", _));
+  main.define("dpopFetch", ["module @tomlarkworthy/at-login","@variable"], (_, v) => v.import("dpopFetch", _));
+  main.define("dpopKeyStore", ["module @tomlarkworthy/at-login","@variable"], (_, v) => v.import("dpopKeyStore", _));
+  main.define("module @tomlarkworthy/at-write", [], async () => runtime.module((await import("/@tomlarkworthy/at-write.js?v=4")).default));
+  main.define("didHost", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("didHost", _));
+  main.define("module @tomlarkworthy/jest-expect-standalone", [], async () => runtime.module((await import("/@tomlarkworthy/jest-expect-standalone.js?v=4")).default));
+  main.define("expect", ["module @tomlarkworthy/jest-expect-standalone","@variable"], (_, v) => v.import("expect", _));
+  return main;
+}
+</script>
 <script id="bootconf.json"
         type="text/plain"
         data-mime="application/json"
 >
 {
-  "mains": ["@tomlarkworthy/lopepage-2","@tomlarkworthy/at-login","@tomlarkworthy/at-read","@tomlarkworthy/at-write","@tomlarkworthy/at-publish","@tomlarkworthy/atproto","@tomlarkworthy/save-in-place","@tomlarkworthy/module-selection"],
+  "mains": ["@tomlarkworthy/lopepage-2","@tomlarkworthy/at-login","@tomlarkworthy/at-read","@tomlarkworthy/at-write","@tomlarkworthy/at-publish","@tomlarkworthy/atproto","@tomlarkworthy/at-module","@tomlarkworthy/at-session","@tomlarkworthy/save-in-place","@tomlarkworthy/module-selection"],
   "hash": "#view=S100(@tomlarkworthy/at-login,@tomlarkworthy/module-selection)",
   "headless": true
 }

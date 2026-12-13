@@ -1287,7 +1287,7 @@ loginWidget({
   title: "sign in · atproto",          // the top line of the form
   submit: "Continue with OAuth",       // the button of the form
   note: "DID, then bounces to your PDS.", // the end of the line under it
-  password: false                      // offer the app password too
+  password: false                      // true offers the app password too; async (handle) => {} does, and can throw to refuse the handle
 })
 \`\`\``
 )};
@@ -1694,8 +1694,8 @@ const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,st
             };
             const startAppPassword = async () => {
                 hideMsg();
-                const password = form.appPassword.value.trim();
-                if (!password) {
+                const appPassword = form.appPassword.value.trim();
+                if (!appPassword) {
                     showMsg('Enter an app password, or use OAuth instead.', 'err');
                     form.appPassword.focus();
                     return;
@@ -1706,9 +1706,11 @@ const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,st
                 setStatus('verifying', 'work');
                 busy(true);
                 try {
+                    if (typeof password === 'function')
+                        await password(parsed.value);
                     const session = await createAppPasswordSession({
                         identifier: parsed.value,
-                        password
+                        password: appPassword
                     });
                     storage.save(session);
                     storage.rememberHandle(session.handle);
@@ -2911,7 +2913,8 @@ const _1iduepw = function _publisher(lopeTokens,notebook_title,exportToHTML,glob
         session = cs,
         xrpc = xrpcRef,
         defaultTitle,
-        loginWidget: loginWidgetFn = lwRef
+        loginWidget: loginWidgetFn = lwRef,
+        permit = null // async (scopes, popup) => ({session, xrpc, end}): a permission for one publish; without it the stored sign-in is upgraded
     } = {}) => {
         const T = lopeTokens;
         const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -3387,7 +3390,7 @@ const _1iduepw = function _publisher(lopeTokens,notebook_title,exportToHTML,glob
                 const known = state.knownCids;
                 const newFiles = state.files.filter(f => !known.has(f.cid));
                 const newSize = newFiles.reduce((a, f) => a + f.size, 0);
-                summaryText = `${ newFiles.length } blob${ newFiles.length === 1 ? '' : 's' } · ${ fmtSize(newSize) } to upload`;
+                summaryText = `${ state.error ? `not published: ${ state.error } · ` : '' }${ newFiles.length } blob${ newFiles.length === 1 ? '' : 's' } · ${ fmtSize(newSize) } to upload`;
             }
             const canPublish = signedIn && state.stage === 'diff';
             const isBusy = state.stage === 'publishing';
@@ -3395,6 +3398,14 @@ const _1iduepw = function _publisher(lopeTokens,notebook_title,exportToHTML,glob
             const btn = footer.querySelector('[data-btn="publish"]');
             if (btn && canPublish)
                 btn.addEventListener('click', onPublish);
+            if (state.stop) {
+                const cancel = document.createElement('button');
+                cancel.dataset.btn = 'cancel';
+                cancel.textContent = 'cancel';
+                cancel.style.cssText = css(`order:1;font-family:${ T.sans };font-size:12px;padding:5px 10px`, `background:transparent;border:1px solid ${ T.rule };color:${ T.inkSoft };cursor:pointer`);
+                cancel.addEventListener('click', state.stop);
+                footer.insertBefore(cancel, btn);
+            }
         };
         const renderDone = () => {
             body.innerHTML = '';
@@ -3523,6 +3534,7 @@ const _1iduepw = function _publisher(lopeTokens,notebook_title,exportToHTML,glob
                 renderAll();
             }
         };
+        const stored = { xrpc, ensureScopes };
         const onPublish = async () => {
             if (!signedIn || state.stage !== 'diff')
                 return;
@@ -3530,7 +3542,15 @@ const _1iduepw = function _publisher(lopeTokens,notebook_title,exportToHTML,glob
             // always-written standard.site records; plus the Bluesky post when
             // Share is toggled. Pre-open a popup synchronously if OAuth is
             // missing any \u2014 user-gesture context is lost once async work runs.
+            let {xrpc, ensureScopes} = stored, once = null;
+            const refused = why => {
+                state.error = why;
+                state.stage = 'diff';
+                renderFooter();
+            };
             const needScopes = [
+                'repo:com.lopecode.bundle',
+                'blob:*/*',
                 'repo:com.lopecode.bundle.version',
                 'repo:com.lopecode.media',
                 'repo:site.standard.publication',
@@ -3549,6 +3569,7 @@ const _1iduepw = function _publisher(lopeTokens,notebook_title,exportToHTML,glob
                 }
             }
             state.stage = 'publishing';
+            state.error = null;
             state.publishStatus = 'starting\u2026';
             renderFooter();
             try {
@@ -3579,10 +3600,8 @@ const _1iduepw = function _publisher(lopeTokens,notebook_title,exportToHTML,glob
                 //
                 // Best-effort: a failed upgrade (e.g. the Bluesky-post scope
                 // re-auth is declined or the OAuth popup breaks) must NOT abort
-                // the publish. Fall back to the existing session \u2014 the bundle and
-                // standard.site records use scopes the user already holds, so
-                // they still land; only the post (which needs the new scope)
-                // degrades to a sidecar warning.
+                // the publish when the bundle scope is held already: the bundle
+                // still lands and the rest degrades to a sidecar warning.
                 state.publishStatus = 'authorizing\u2026';
                 renderFooter();
                 let s = session;
@@ -3590,9 +3609,22 @@ const _1iduepw = function _publisher(lopeTokens,notebook_title,exportToHTML,glob
                 const hasAllScopes = sess => !!sess && needScopes.every(sc => (sess.scopes || []).includes(sc));
                 if (session?.authType === 'oauth') {
                     try {
-                        s = await ensureScopes(needScopes, pendingScopePopup ? { popup: pendingScopePopup } : undefined) || session;
+                        if (permit && !hasAllScopes(session)) {
+                            const asked = permit(needScopes, pendingScopePopup);
+                            let gone = false;
+                            const stopped = new Promise((_, no) => { state.stop = () => { gone = true; no(new Error('cancelled')); }; });
+                            asked.then(late => gone && late.end(), () => {}); // the window can answer after a cancel
+                            renderFooter();
+                            once = await Promise.race([asked, stopped]).finally(() => { state.stop = null; });
+                            s = once.session;
+                            xrpc = once.xrpc;
+                            ensureScopes = async () => s;
+                        } else
+                            s = await ensureScopes(needScopes, pendingScopePopup ? { popup: pendingScopePopup } : undefined) || session;
                     } catch (e) {
                         scopeError = e.message || String(e);
+                        if (permit)
+                            return refused(scopeError);
                     }
                     // Popup-race recovery: the OAuth grant can persist a beat AFTER
                     // ensureScopes rejects (COOP severs popup.closed), landing on the
@@ -3608,6 +3640,9 @@ const _1iduepw = function _publisher(lopeTokens,notebook_title,exportToHTML,glob
                             scopeError = null;
                         }
                     }
+                    // a sign-in for private sessions holds no public scope: nothing would land
+                    if (!(s.scopes || []).includes('repo:com.lopecode.bundle'))
+                        return refused(scopeError || 'the permission was not given');
                 }
                 if (pendingScopePopup && !pendingScopePopup.closed) {
                     try {
@@ -3869,6 +3904,7 @@ const _1iduepw = function _publisher(lopeTokens,notebook_title,exportToHTML,glob
                 state.stage = 'error';
                 renderFooter();
             } finally {
+                once?.end();
                 if (pendingScopePopup && !pendingScopePopup.closed) {
                     try {
                         pendingScopePopup.close();
@@ -3881,6 +3917,60 @@ const _1iduepw = function _publisher(lopeTokens,notebook_title,exportToHTML,glob
         renderAll();
         return root;
     })(currentSession, xrpc, loginWidget);
+};
+const _atwfix = function _tinyPublish(publisher){return(
+async permit => {
+    // drops a one-module file on a publisher whose PDS takes no upload, clicks publish, and answers what was called
+    const calls = [], sess = { did: 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa', handle: 'ada.example.com', authType: 'oauth', scopes: ['atproto'] };
+    const pds = who => async (_, path, {method}) => {
+        calls.push(`${ who } ${ method } ${ path.split('?')[0].split('.').pop() }`);
+        return new Response('{}', { status: method === 'GET' ? 404 : 400 });
+    };
+    const open = window.open;
+    window.open = () => null;
+    const root = publisher({ session: sess, xrpc: pds('stored'), permit: (scopes, popup) => permit({ session: { ...sess, scopes }, xrpc: pds('once'), end: () => calls.push('end') }, scopes) });
+    const seen = found => new Promise(ok => {
+        const look = () => found() && (watch.disconnect(), ok(found()));
+        const watch = new MutationObserver(look);
+        watch.observe(root, { childList: true, subtree: true, characterData: true });
+        look();
+    });
+    const input = root.querySelector('input[accept^=".html"]');
+    Object.defineProperty(input, 'files', { value: [new File(['<title>Tiny test</title><script id="@ada/tiny" type="text/plain" data-mime="application/javascript">1</' + 'script>'], 'tiny.html', { type: 'text/html' })] });
+    input.dispatchEvent(new Event('change'));
+    (await seen(() => root.querySelector('[data-btn="publish"]:not([disabled])'))).click();
+    window.open = open;
+    return { root, calls, seen };
+}
+)};
+const _atwtst1 = async function _test_publisher_writes_nothing_when_the_permission_is_refused(tinyPublish)
+{
+    const {root, calls, seen} = await tinyPublish(async () => { throw new Error('access_denied'); });
+    await seen(() => /not published: access_denied/.test(root.textContent) && root.querySelector('[data-btn="publish"]:not([disabled])'));
+    if (calls.some(c => !/ GET /.test(c)))
+        throw new Error(calls.join(', '));
+    return 'ok';
+};
+const _atwtst2 = async function _test_publisher_writes_with_the_permission_and_ends_it(tinyPublish)
+{
+    const {root, calls, seen} = await tinyPublish(async allowed => allowed);
+    await seen(() => /error: /.test(root.textContent) && calls.includes('end'));
+    const writes = calls.filter(c => / POST /.test(c));
+    if (!writes.length || writes.some(c => !c.startsWith('once')) || calls.indexOf('end') !== calls.length - 1)
+        throw new Error(calls.join(', '));
+    return 'ok';
+};
+const _atwtst3 = async function _test_publisher_can_stop_waiting_for_the_permission(tinyPublish)
+{
+    let answer;
+    const {root, calls, seen} = await tinyPublish(allowed => new Promise(ok => { answer = () => ok(allowed); }));
+    (await seen(() => root.querySelector('[data-btn="cancel"]'))).click();
+    await seen(() => /not published: cancelled/.test(root.textContent));
+    answer();
+    await Promise.resolve().then(() => {}).then(() => {});
+    if (calls.some(c => / POST /.test(c)) || !calls.includes('end'))
+        throw new Error(calls.join(', '));
+    return 'ok';
 };
 const _1hpecn1 = function _5(md){return(
 md`---
@@ -3965,7 +4055,9 @@ A first publish uploads every block (~80 for a typical notebook). Subsequent pub
 
 ### Scopes
 
-Sign-in asks for \`atproto repo:com.lopecode.bundle repo:com.lopecode.bundle.version blob:*/*\` — enough to publish, snapshot and delete bundles, nothing else. Publishing upgrades the session in place via \`ensureScopes\`, once and up front so one popup covers the whole publish, adding \`repo:com.lopecode.media\`, \`repo:site.standard.publication\` and \`repo:site.standard.document\`, plus \`repo:app.bsky.feed.post\` when Share is ticked. A declined or broken upgrade does not abort the publish: the bundle and snapshot need only scopes already held, so they still land and the result card names what was skipped.
+The default sign-in asks for \`atproto repo:com.lopecode.bundle repo:com.lopecode.bundle.version blob:*/*\` — enough to publish, snapshot and delete bundles, nothing else. Publishing upgrades the session in place via \`ensureScopes\`, once and up front so one popup covers the whole publish, adding \`repo:com.lopecode.media\`, \`repo:site.standard.publication\` and \`repo:site.standard.document\`, plus \`repo:app.bsky.feed.post\` when Share is ticked. A declined or broken upgrade does not stop a publish when the sign-in holds the bundle scopes: the bundle and snapshot land and the result card names what was skipped. A sign-in without them, such as the Ledger's for private sessions, publishes nothing.
+
+\`publisher({permit})\` keeps the stored sign-in as it is. \`permit(scopes, popup)\` answers \`{session, xrpc, end}\`, a permission for this publish only, and \`end()\` is called when the publish is over. If it is declined, nothing is written. The Ledger does this with \`withPermission\` of \`@tomlarkworthy/at-session\`.
 
 ### Deleting
 
@@ -5416,6 +5508,10 @@ export default function define(runtime, observer) {
   $def("_11omwb6", null, ["md"], _11omwb6);  
   $def("_1iduepw", "publisher", ["lopeTokens","notebook_title","exportToHTML","globalThis","utils","extractFiles","extractCard","resolveImageBytes","publishBundle","ensureScopes","currentSession","xrpc","loginWidget","publishToStdSite","publishStdPub","publishStdDoc","notifyOfUpdate","didHost","headMeta","mediaProxy","publishMedia","getMedia","mutable currentSession"], _1iduepw);
   $def("_rsiblob", "resolveImageBytes", ["fetch","atob","Blob","Uint8Array"], _rsiblob);
+  $def("_atwfix", "tinyPublish", ["publisher"], _atwfix);  
+  $def("_atwtst1", "test_publisher_writes_nothing_when_the_permission_is_refused", ["tinyPublish"], _atwtst1);  
+  $def("_atwtst2", "test_publisher_writes_with_the_permission_and_ends_it", ["tinyPublish"], _atwtst2);  
+  $def("_atwtst3", "test_publisher_can_stop_waiting_for_the_permission", ["tinyPublish"], _atwtst3);  
   $def("_1hpecn1", null, ["md"], _1hpecn1);  
   $def("_1is17n9", "deleteBundle", [], _1is17n9);  
   $def("_delcasc", "deleteBundleCascade", ["URLSearchParams"], _delcasc);
@@ -35919,7 +36015,7 @@ const _ats_16_0 = function _signInAs(startOAuth,dpopKeyStore) {return (async ({d
   await dpopKeyStore.delete(fresh.dpopKeyId).catch(() => {});
   throw new Error("That was another account. Nothing was changed."); // the PDS's window lets you switch
 });};
-const _ats_17_0 = function _ownPlaceOnly(isOwnPlace,location) {return ((session, popup) => { if (!isOwnPlace(location, session)) { popup?.close(); throw new Error("Sign in on your own site, not on this page."); } });};
+const _ats_17_0 = function _ownPlaceOnly(isOwnPlace,location,hostsOf) {return ((session, popup) => { if (!isOwnPlace(location, session)) { popup?.close(); throw new Error("Sign in on your own site, " + hostsOf(session).at(-1) + ", not on this page."); } });};
 const _ats_18_0 = function _openPopup() {return (() => window.open("about:blank", "atproto-oauth", "width=480,height=720,popup=1"));};
 const _ats_19_0 = function _anonymous(md) {return (md`## Places
 
@@ -36062,7 +36158,7 @@ export default function define(runtime, observer) {
   $def("_ats_14_0", "withPermission", ["ownPlaceOnly","xrpc","signInAs","dpopKeyStore","dpopFetch"], _ats_14_0);
   $def("_ats_15_0", "accountOf", ["resolvePds","identityOf"], _ats_15_0);
   $def("_ats_16_0", "signInAs", ["startOAuth","dpopKeyStore"], _ats_16_0);
-  $def("_ats_17_0", "ownPlaceOnly", ["isOwnPlace","location"], _ats_17_0);
+  $def("_ats_17_0", "ownPlaceOnly", ["isOwnPlace","location","hostsOf"], _ats_17_0);
   $def("_ats_18_0", "openPopup", [], _ats_18_0);
   $def("_ats_19_0", null, ["md"], _ats_19_0);
   $def("_ats_20_0", "bringHere", ["localSessions","newSessionId"], _ats_20_0);
@@ -36095,8 +36191,7 @@ export default function define(runtime, observer) {
   main.define("module @tomlarkworthy/jest-expect-standalone", [], async () => runtime.module((await import("/@tomlarkworthy/jest-expect-standalone.js?v=4")).default));
   main.define("expect", ["module @tomlarkworthy/jest-expect-standalone","@variable"], (_, v) => v.import("expect", _));
   return main;
-}
-</script>
+}</script>
 <script id="bootconf.json"
         type="text/plain"
         data-mime="application/json"

@@ -2186,7 +2186,7 @@ Behavioural tests for [@tomlarkworthy/lopepage-2](#open=@tomlarkworthy/lopepage-
 
 **Capabilities.** The drag and splitter scenarios declare what they need — \`requires: [\"layout\", \"dragData\"]\` — and \`ui.scenario\` skips them where the environment cannot supply it. Under a headless DOM every box measures 0×0 and a synthetic \`DragEvent\` arrives with no \`dataTransfer\`, so those four report \`skipped:\` rather than failing an assertion about geometry that was never measured.
 
-Covered: the \`view=\` DSL round trip and boot layout; \`open=\` (new tab in the first stack, activation, \`#cell\` deep links, no duplicates); \`close=\`; tab clicks; \`linkTo\` hrefs and a real \`<a href="#open=…">\` click; pane immortality across relayouts (same node, same live input state); the placeholder pane for a module lopepage-2 cannot resolve; the burger menu (\`lp2_registerMenuItem\` → item → action → dispose); drag-and-drop docking (edge drops split into row/col, tab-bar drops merge, own-stack centre drop is a no-op); drag-out (leaf, source and DownloadURL on the DataTransfer); splitter resizing (integer sizes, clamped, written to \`view=\`); and the \`+\` add-module wizard (create and open, empty name refused, escape cancels).`);};
+Covered: the \`view=\` DSL round trip and boot layout; \`open=\` (new tab in the first stack, activation, \`#cell\` deep links, no duplicates); \`close=\`; tab clicks; \`linkTo\` hrefs and a real \`<a href="#open=…">\` click; pane immortality across relayouts (same node, same live input state); the placeholder pane for a name with no module in the file; booting a module that is only in the file, from a tab and from \`+\`, and the message when it does not load; the burger menu (\`lp2_registerMenuItem\` → item → action → dispose); drag-and-drop docking (edge drops split into row/col, tab-bar drops merge, own-stack centre drop is a no-op); drag-out (leaf, source and DownloadURL on the DataTransfer); splitter resizing (integer sizes, clamped, written to \`view=\`); and the \`+\` add-module wizard (create and open, empty name refused, escape cancels).`);};
 const _1bt5bqu = function _lp2_tests_enabled(Inputs,location) {return (Inputs.toggle({
   label: "Run UI tests",
   value: /(^#|&)lp2_tests(=|&|$)/.test(location.hash)
@@ -2425,11 +2425,52 @@ const _1hq1j8i = function _test_lp2_unresolved_module_renders_a_placeholder(lp2t
   const model = await t.open(mod);
   expect(t.leaves(model)).toContain(mod);
   const el = t.pane(mod);
-  expect(el.textContent).toMatch(/^loading @tomlarkworthy\/not-a-module/);
+  expect(el.textContent).toBe("no module @tomlarkworthy/not-a-module in this file");
   expect((await ui.value("lp2_paneRegistry", {module: t.M})).has(mod)).toBe(false);
   expect(location.hash).toContain(mod);
-  return "a module lopepage-2 cannot resolve gets a transient 'loading…' pane, not a registry entry";
+  return "a name with no module in the file says so, in a transient pane that is not a registry entry";
 }));};
+const _bdlp2t0 = function _test_lp2_boots_a_module_the_file_holds(lp2t,KeyboardEvent,expect,ui,runtime,deleteModule) {return (lp2t.scenario(async (t) => {
+  const addBlock = (name, source) => {
+    const block = document.createElement("script");
+    Object.assign(block, {type: "text/plain", id: name, textContent: source});
+    block.setAttribute("data-mime", "application/javascript");
+    document.body.append(block);
+    return block;
+  };
+  const run = Date.now().toString(36);
+  const name = "@test/dormant-" + run, broken = "@test/broken-" + run;
+  const blocks = [
+    addBlock(name, 'export default function define(runtime, observer) { const m = runtime.module(); m.variable(observer("hello")).define("hello", [], () => "dormant " + (40 + 2)); return m; }'),
+    addBlock(broken, "export default function define( {")
+  ];
+  const registry = await ui.value("lp2_paneRegistry", {module: t.M});
+  const until = async (ok) => { while (!ok()) await new Promise((r) => requestAnimationFrame(r)); };
+  const plus = document.querySelector("button.lp2-add-module");
+  const input = document.querySelector('input[placeholder="@user/module-name"]');
+  try {
+    await t.click(plus);
+    await t.set(input, name);
+    const rows = [...input.closest("div.lp2-menu").querySelectorAll(".lp2-add-module-row")];
+    expect(rows.map((r) => r.textContent)).toEqual([name]); // opened, never "Create …"
+    input.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", bubbles: true, cancelable: true}));
+    await ui.settle();
+    await until(() => t.pane(name)?.textContent.includes("dormant 42"));
+    expect(runtime.mains.has(name)).toBe(true);
+    expect(registry.has(name)).toBe(true);
+    await t.open(broken);
+    await until(() => !t.pane(broken).textContent.startsWith("loading"));
+    expect(t.pane(broken).textContent).toBe("could not load " + broken);
+    expect(runtime.mains.has(broken)).toBe(false);
+    return "a module that is only a block in the file is found by + and booted by its tab; one that does not parse says so";
+  } finally {
+    await t.close(name);
+    await t.close(broken);
+    blocks.forEach((b) => b.remove());
+    if (runtime.mains.has(name)) deleteModule(name, runtime);
+    registry.delete(name);
+  }
+}, {requires: ["keyboard"]}));};
 const _d3h690 = function _test_lp2_menu_item_registers_clicks_and_disposes(lp2t,lp2_registerMenuItem,ui,expect) {return (lp2t.scenario(async (t) => {
   let fired = 0;
   const dispose = lp2_registerMenuItem({id: "lp2-tests-item", label: "UI test item", order: 1, action: () => fired++});
@@ -2678,6 +2719,7 @@ export default function define(runtime, observer) {
   $def("_a254w9", "test_lp2_open_with_a_cell_deep_links_the_leaf", ["lp2t","expect","lp2_serializeDSL","location"], _a254w9);  
   $def("_1a5leer", "test_lp2_panes_are_immortal_across_relayout", ["lp2t","expect"], _1a5leer);  
   $def("_1hq1j8i", "test_lp2_unresolved_module_renders_a_placeholder", ["lp2t","expect","ui","location"], _1hq1j8i);  
+  $def("_bdlp2t0", "test_lp2_boots_a_module_the_file_holds", ["lp2t","KeyboardEvent","expect","ui","runtime","deleteModule"], _bdlp2t0);  
   $def("_d3h690", "test_lp2_menu_item_registers_clicks_and_disposes", ["lp2t","lp2_registerMenuItem","ui","expect"], _d3h690);  
   $def("_1g92g16", "test_lp2_drag_tab_to_a_pane_edge_splits_the_stack", ["lp2t","expect","location"], _1g92g16);  
   $def("_1k5jnr5", "test_lp2_drag_tab_onto_a_tab_bar_merges_into_that_stack", ["lp2t","expect","lp2_serializeDSL"], _1k5jnr5);  
@@ -2702,8 +2744,7 @@ export default function define(runtime, observer) {
   main.define("runtime", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("runtime", _));  
   main.define("deleteModule", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("deleteModule", _));
   return main;
-}
-</script><!--/-->
+}</script><!--/-->
 
 <script id="@tomlarkworthy/lopepage-2" 
   type="text/plain"
@@ -2868,6 +2909,8 @@ md`### Immortal panes
 
 \`lp2_paneRegistry\` is a \`Map\` from module name to a single scroll \`<div>\` that hosts that module's [\`visualizer\`](https://observablehq.com/@tomlarkworthy/visualizer) render. \`lp2_getPane\` builds the pane on first request and returns the cached element thereafter. \`lp2_moduleByName\` resolves a module name to its runtime module via \`currentModules\` from [\`modules\`](https://observablehq.com/@tomlarkworthy/modules), an async generator that yields a cumulative module map as modules resolve.
 
+A file can also hold a module that nothing boots: it is not in the boot list and no booted module imports it. Opening a tab on one boots it from the source in the file (\`lp2_bootDormant\`) and adds it to the boot list, so a save keeps it. A name with no module in the file shows "no module … in this file".
+
 Invariants:
 
 - One pane element per module name, for the lifetime of the page.
@@ -2880,7 +2923,48 @@ name => lp2_watchedModules && lp2_watchedModules.get ? lp2_watchedModules.get(na
 const _j3eb9x = function _lp2_paneRegistry(){return(
 new Map()
 )};
-const _193se86 = function _lp2_getPane(lp2_scrollToCell,lp2_paneRegistry,lp2_moduleByName,visualizer,runtime,lp2_installAnchor){return(
+const _bdlp2f0 = function _lp2_fileModules(){return(
+// The modules whose source is in this file, booted or not. data-mime tells a module from text and
+// data attachments, and the id's shape tells it from a .js attachment ('@user/module/lib.js').
+() => [...document.querySelectorAll('script[data-mime="application/javascript"]')].map(s => s.id).filter(id => /^@[^/@]+\/[^/@]+$/.test(id))
+)};
+const _bdlp2m0 = function _lp2_bootDormant(runtime,lp2_fileModules,importShim)
+{
+  // A file can hold a module that nothing boots: not in bootconf's mains, not imported. modules()
+  // cannot see it, so its pane would wait for ever. The source is in the page; boot it on demand.
+  const booting = new Map();
+  // Promise<boolean>: booting it. null: no such module here. undefined: already on its way.
+  return moduleName => {
+    const conf = document.getElementById('bootconf.json');
+    if (!conf)
+      return undefined; // observablehq.com: no file to look in
+    if (booting.has(moduleName))
+      return booting.get(moduleName);
+    if (runtime.mains?.has(moduleName) || JSON.parse(conf.textContent).mains?.includes(moduleName))
+      return undefined;
+    for (const v of runtime._variables)
+      if (v._name === 'module ' + moduleName)
+        return undefined;
+    if (!lp2_fileModules().includes(moduleName))
+      return null;
+    const boot = importShim(`/${ moduleName }.js?v=4`).then(m => {
+      if (typeof m.default !== 'function')
+        throw new Error('not a notebook module');
+      const mod = runtime.module(m.default);
+      // a main is what modules() names and what a save keeps; the bootloader runs without being one
+      if (mod !== runtime.bootloader)
+        runtime.mains.set(moduleName, mod);
+      booting.delete(moduleName);
+      return true;
+    }).catch(e => {
+      console.warn('lopepage-2: could not load', moduleName, e);
+      return false;
+    });
+    booting.set(moduleName, boot);
+    return boot;
+  };
+};
+const _193se86 = function _lp2_getPane(lp2_scrollToCell,lp2_paneRegistry,lp2_moduleByName,lp2_bootDormant,visualizer,runtime,lp2_installAnchor){return(
 (moduleName, deepLinkCell) => {
     const applyDeepLink = entry => {
       if (deepLinkCell && !entry.transient && entry.deepLink !== deepLinkCell) {
@@ -2907,7 +2991,12 @@ const _193se86 = function _lp2_getPane(lp2_scrollToCell,lp2_paneRegistry,lp2_mod
       // Module not in the (incrementally-populated) map yet. Return a transient placeholder
       // WITHOUT caching, so a later render retries once the module resolves. Caching here would
       // freeze the pane on "not found" forever (panes are immortal).
-      el.textContent = 'loading ' + moduleName + '\u2026';
+      const dormant = lp2_bootDormant(moduleName);
+      el.textContent = dormant === null ? 'no module ' + moduleName + ' in this file' : 'loading ' + moduleName + '\u2026';
+      dormant?.then(ok => {
+        if (!ok)
+          el.textContent = 'could not load ' + moduleName;
+      });
       el.style.cssText += ';display:flex;align-items:center;justify-content:center;color:var(--theme-foreground-faint);font:12px var(--monospace,monospace)';
       return {
         el,
@@ -3940,6 +4029,9 @@ const _16ptruj = function _lp2_watchModules(lp2Model,currentModules,$0,Event)
   for (const [mod, info] of currentModules)
     if (info?.name)
       byName.set(info.name, info.module ?? mod);
+  // modules() names the running bootloader 'bootloader', not by its id in the file
+  if (byName.has('bootloader') && !byName.has('@tomlarkworthy/bootloader'))
+    byName.set('@tomlarkworthy/bootloader', byName.get('bootloader'));
   const next = new Map();
   for (const name of names) {
     const m = byName.get(name);
@@ -4335,16 +4427,19 @@ The \`+\` in the first tab bar opens and creates. \`lp2_add_module\` builds the 
 once; \`lp2_add_module_sync\` pushes the current module names in through a stable setter, so discovery
 finishing mid-typing does not tear down an open popover — the same arrangement as the import dialog.
 
-Typing filters the known modules under the input: exact match first, then prefix, then substring,
+Typing filters the known modules (the running ones and any other module in the file) under the input: exact match first, then prefix, then substring,
 capped at eight. A name that is not already a module is offered as a **Create** row at the end, so
 \`↵\` opens the best match and creates only when nothing matches (or when the create row is selected
 with \`↑↓\`). A bare name without a \`/\` is created under \`@user/\`. Both paths finish the same way,
 with \`navigate(linkTo({open: name}))\` — creating a module is opening one that did not exist yet.`
 )};
-const _rrog68 = function _lp2_add_module(createModule,runtime,realize,navigate,linkTo,location,invalidation)
+const _rrog68 = function _lp2_add_module(lp2_fileModules,createModule,runtime,realize,navigate,linkTo,location,invalidation)
 {
-  let names = [];
+  let running = [];
   // filled by lp2_add_module_sync
+  let names = [];
+  // running, and the ones only in the file: creating over one of those would lose its source on save
+  const known = () => names = [...new Set([...running, ...lp2_fileModules()])].sort();
   let results = [];
   let selected = 0;
   const button = document.createElement('button');
@@ -4517,6 +4612,7 @@ const _rrog68 = function _lp2_add_module(createModule,runtime,realize,navigate,l
     button.setAttribute('aria-expanded', 'true');
     input.value = '';
     resetBorder();
+    known();
     refresh();
     input.focus();
   };
@@ -4570,7 +4666,8 @@ const _rrog68 = function _lp2_add_module(createModule,runtime,realize,navigate,l
     close,
     // stable setter: discovery finishing must not rebuild an open popover
     setModules: next => {
-      names = next;
+      running = next;
+      known();
       if (popover.style.display !== 'none')
         refresh();
     }
@@ -4879,7 +4976,9 @@ export default function define(runtime, observer) {
   $def("_14hgn59", "lp2_doc_panes", ["md"], _14hgn59);  
   $def("_r14r4j", "lp2_moduleByName", ["lp2_watchedModules"], _r14r4j);  
   $def("_j3eb9x", "lp2_paneRegistry", [], _j3eb9x);  
-  $def("_193se86", "lp2_getPane", ["lp2_scrollToCell","lp2_paneRegistry","lp2_moduleByName","visualizer","runtime","lp2_installAnchor"], _193se86);  
+  $def("_bdlp2f0", "lp2_fileModules", [], _bdlp2f0);  
+  $def("_bdlp2m0", "lp2_bootDormant", ["runtime","lp2_fileModules","importShim"], _bdlp2m0);  
+  $def("_193se86", "lp2_getPane", ["lp2_scrollToCell","lp2_paneRegistry","lp2_moduleByName","lp2_bootDormant","visualizer","runtime","lp2_installAnchor"], _193se86);  
   $def("_88b5go", "lp2_doc_scroll", ["md"], _88b5go);  
   $def("_78h40x", "lp2_anchor", ["persistentId"], _78h40x);  
   $def("_d4xe91", "lp2_installAnchor", ["lp2_anchor","ResizeObserver"], _d4xe91);  
@@ -4917,10 +5016,11 @@ export default function define(runtime, observer) {
   $def("_1vx778a", "lp2_menu_defaults", ["viewof attachContextManu","lp2_registerMenuItem","disk_svg","downloadAnchor","forkAnchor","Event","invalidation"], _1vx778a);  
   $def("_1mz2n05", "lp2_menu_clear_history", ["lp2_registerMenuItem","lch_git","lch_fs","lch_config","invalidation"], _1mz2n05);  
   $def("_1add0doc", null, ["md"], _1add0doc);  
-  $def("_rrog68", "lp2_add_module", ["createModule","runtime","realize","navigate","linkTo","location","invalidation"], _rrog68);  
+  $def("_rrog68", "lp2_add_module", ["lp2_fileModules","createModule","runtime","realize","navigate","linkTo","location","invalidation"], _rrog68);  
   $def("_1add0syn", "lp2_add_module_sync", ["lp2_add_module","currentModules"], _1add0syn);  
   main.define("plugins", ["module @tomlarkworthy/plugin-registry", "@variable"], (_, v) => v.import("plugins", _));  
   main.define("runtime", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("runtime", _));  
+  main.define("importShim", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("importShim", _));  
   main.define("main", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("main", _));  
   main.define("persistentId", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("persistentId", _));  
   main.define("createModule", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("createModule", _));  
@@ -4955,8 +5055,7 @@ export default function define(runtime, observer) {
   $def("_1c4imop", "lp2_import_drop", ["lp2_page","lp2_import_host","invalidation"], _1c4imop);  
   $def("_fobdz7", "lp2_reading_mode", ["attachContextManu"], _fobdz7);
   return main;
-}
-</script><!--/-->
+}</script><!--/-->
 
 <script id="@tomlarkworthy/annotate" 
   type="text/plain"

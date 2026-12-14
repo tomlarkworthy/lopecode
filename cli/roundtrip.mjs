@@ -46,11 +46,13 @@ const frame = (html) => {
   const conf = JSON.parse(blocks(html).find((b) => b.id === "bootconf.json").content);
   const head = html.slice(html.indexOf("<head>") + 6, html.indexOf("</head>"));
   const metas = [...head.matchAll(/<meta [^>]*>/g)].map((m) => m[0]);
+  // lopebook() writes og:description with the description; a page may have had the description alone
+  const repeats = (m) => m.startsWith('<meta property="og:description"') && metas.includes(m.replace('property="og:description"', 'name="description"'));
   let rest = head.replace(/<meta [^>]*>/g, "").replace(/<title>[\s\S]*?<\/title>/, "").replace(/<link rel="icon" href="data:image\/svg\+xml;base64,[^"]*">/, "");
   return JSON.stringify({
     ...Object.fromEntries(["mains", "hash", "headless", "tick", "tickDelayMs", "prerender"].map((k) => [k, conf[k]])),
     title: /<title>([\s\S]*?)<\/title>/.exec(head)?.[1],
-    metas: metas.filter((m) => !/name="viewport"|property="og:(title|type)"|charset/i.test(m)).sort(),
+    metas: metas.filter((m) => !/name="viewport"|property="og:(title|type)"|charset/i.test(m) && !repeats(m)).sort(),
     rest: rest.replace(/\s+/g, " ").trim(),
   });
 };

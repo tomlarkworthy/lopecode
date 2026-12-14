@@ -37,6 +37,7 @@ await boot({
   runTests: async () => ({ error: "test runs under Bun only: bunx --bun @lopecode/cli test …", code: 1 }),
   fs,
   base64Decode: (s) => new Uint8Array(Buffer.from(s, "base64")),
+  base64Encode: (u8) => Buffer.from(u8).toString("base64"),
   utf8Decode: (u8) => Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength).toString("utf8"),
   gunzip: (u8) => new Uint8Array(gunzipSync(u8)),
   print: (s) => process.stdout.write(s + "\n"),

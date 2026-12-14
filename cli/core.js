@@ -1,7 +1,7 @@
 // Engine-neutral boot of a lopecode notebook as a CLI. An engine adapter supplies `host`:
 //   { argv, notebookHtml, readText(path), gunzip(u8) -> u8, print(s), printErr(s), exit(code),
 //     writeOut(u8), importId(key) -> Promise<namespace>, base64Decode?(s) -> u8, utf8Decode?(u8) -> s,
-//     md5?(string) -> hex, runTests?(config) -> Promise<result> (headless/run-tests.js), fs?: { readText(p), readBytes(p) -> u8, write(p, string|u8) (makes parents), list(dir) -> relative file paths } }
+//     md5?(string|u8) -> hex, base64Encode?(u8) -> s, runTests?(config) -> Promise<result> (headless/run-tests.js), fs?: { readText(p), readBytes(p) -> u8, write(p, string|u8) (makes parents), list(dir) -> relative file paths } }
 // importId must route through globalThis.__lope
 // and its module loader must call __lope.resolve(spec, parentKey) and __lope.source(key).
 import { blocks } from "./blocks.js";
@@ -79,8 +79,10 @@ export async function boot(host) {
     runTests: host.runTests,
     base64Decode: b64,
     utf8Encode: (str) => utf8.encode(str),
-    async importFrom(path, id) {
-      const nb = mount(host.readText(path));
+    base64Encode: host.base64Encode,
+    // html: the notebook's text, when the caller has it (a directory of modules has no file to read)
+    async importFrom(path, id, html) {
+      const nb = mount(html ?? host.readText(path));
       if (!registries[nb].has(id)) throw new Error(`${path} has no module ${id}`);
       return (await host.importId(`lope-nb/${nb}/${id}`)).default;
     },

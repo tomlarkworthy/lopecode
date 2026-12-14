@@ -37,6 +37,7 @@ await boot({
   md5,
   runTests,
   base64Decode: (s: string) => new Uint8Array(Buffer.from(s, "base64")),
+  base64Encode: (u8: Uint8Array) => Buffer.from(u8).toString("base64"),
   utf8Decode: (u8: Uint8Array) => Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength).toString("utf8"),
   gunzip: (u8: Uint8Array) => Bun.gunzipSync(u8),
   print: (s: string) => process.stdout.write(s + "\n"),

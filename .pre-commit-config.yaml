@@ -38,6 +38,31 @@ repos:
         files: ^notebooks/.*\.(html|json)$
         pass_filenames: true
 
+      # The shared modules a notebook carries are the latest ones (modules/ in lopecode; see its README).
+      # Needs no lopecode-dev. A module under "draft" in the sibling .json is left out.
+      - id: lope-modules
+        name: shared modules are the latest
+        entry: node scripts/check-modules.mjs
+        language: system
+        files: ^notebooks/.*\.(html|json)$
+        pass_filenames: true
+
+      - id: lope-modules-library
+        name: modules/ is in order
+        entry: node scripts/check-modules.mjs --library
+        language: system
+        files: ^modules/
+        pass_filenames: false
+
+      # Does the live bundle on atproto match a version git knows? If it was published from somewhere else, this
+      # commit must not be made over it. The publish job asks again; offline, or with an older lopecode-dev, this passes.
+      - id: lope-atproto-live
+        name: the published notebook is one git knows
+        entry: sh -c 'grep -qs -e "--check-live" ../tools/atproto-publish.ts || exit 0; exec bun ../tools/atproto-publish.ts --check-live --publisher notebooks/atproto.html "$@"' --
+        language: system
+        files: ^notebooks/.*\.html$
+        pass_filenames: true
+
       # Does every module a notebook embeds provide what the others import, and does each cell's
       # input list match what its body references? An unresolved import is never DELIVERED, so a
       # stale copy throws nothing: the dependent cell simply never runs, and under prerender:true

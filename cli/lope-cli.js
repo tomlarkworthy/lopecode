@@ -142,7 +142,7 @@ async dir => {
 }
 )};
 const _VERSION = function _VERSION(){return(
-"0.2.0"
+"0.3.0"
 )};
 const _parseAddress = function _parseAddress(){return(
 // nb.html | nb.html:@user/mod | nb.html:@user/mod#cell | nb.html:@user/mod/file.csv | nb.html:d/… | nb.html:'any id'
@@ -220,8 +220,8 @@ html => {
 const _moduleCells = function _moduleCells(lopeHost){return(
 // A module's cells, from running its define() against a recorder: names, inputs and functions,
 // with the imports it bridges. Nothing in the module computes.
-async (notebook, id) => {
-  const define = await lopeHost.importFrom(notebook, id);
+async (notebook, id, html) => {
+  const define = await lopeHost.importFrom(notebook, id, html);
   const cells = [], imports = [];
   const record = (name, inputs, fn) => {
     const cell = { name: name ?? null, inputs: inputs ?? [], fn, pid: undefined };
@@ -312,6 +312,146 @@ const _spec = function _spec(extractModuleInfo,lopeHost){return(
   return { notebook: name, title, bootconf, files: files.filter(f => !f.module).map(f => f.name), modules: out };
 }
 )};
+const _readSource = function _readSource(lopeHost){return(
+// A source of modules: a notebook, or a directory of modules, read as the notebook text its blocks would make.
+// The directory, for @user/mod:
+//   @user/mod.js      the module block's text
+//   @user/mod.json    { hash, dependsOn?, files?: { name: { mime, hash, was? } }, state?: [name], versions: [hash] }
+//   @user/mod/<name>  its files, decoded
+// hash is the md5 ls --spec prints. versions and was are the hashes it had before, oldest first: they tell an
+// old copy from a changed one. A file in state belongs to the notebook (its saved settings), so update keeps it.
+path => {
+  const fs = lopeHost.fs;
+  let paths;
+  try { paths = fs.list(path); } catch {
+    try { return { html: fs.readText(path), specs: null }; } catch (e) { throw new Error(`cannot read ${ path }: ${ e.code ?? e.message }`); }
+  }
+  const dir = path.replace(/\/$/, ""), specs = new Map(), out = [];
+  for (const p of paths.filter(p => /^@[^/]+\/[^/]+\.json$/.test(p)).sort()) {
+    const id = p.slice(0, -".json".length), spec = JSON.parse(fs.readText(`${ dir }/${ p }`));
+    specs.set(id, spec);
+    for (const [name, f] of Object.entries(spec.files ?? {}))
+      out.push(`<script id="${ id }/${ encodeURIComponent(name) }"\n  type="text/plain"\n  data-encoding="base64"\n  data-mime="${ f.mime }"\n>\n${ lopeHost.base64Encode(fs.readBytes(`${ dir }/${ id }/${ name }`)) }\n</scr\ipt>`);
+    out.push(`<script id="${ id }"\n  type="text/plain"\n  data-mime="application/javascript"\n>\n${ fs.readText(`${ dir }/${ id }.js`).trim() }\n</scr\ipt>`);
+  }
+  if (!specs.size) throw new Error(`${ path } is a directory with no modules in it (@user/name.js with @user/name.json)`);
+  return { html: out.join("\n"), specs };
+}
+)};
+const _readModules = function _readModules(scanBlocks,blockKinds,lopeHost){return(
+// The modules of a notebook by id, with their files: hash is ls --spec's md5, a file's is of its decoded bytes.
+// The first block of an id is the one that runs.
+html => {
+  const blocks = scanBlocks(html), kinds = blockKinds(blocks), out = new Map();
+  for (const b of blocks) if (kinds.get(b.id) === "module" && !out.has(b.id)) out.set(b.id, { id: b.id, block: b, source: b.body.trim(), hash: lopeHost.md5(b.body.trim()), files: new Map() });
+  for (const b of blocks) {
+    const owner = kinds.get(b.id) === "file" && kinds.ownerOf(b.id);
+    if (!owner) continue;
+    const name = decodeURIComponent(b.id.slice(owner.length + 1)), files = out.get(owner).files;
+    const bytes = b.encoding === "base64" ? lopeHost.base64Decode(b.body.trim()) : lopeHost.utf8Encode(b.body);
+    if (!files.has(name)) files.set(name, { block: b, mime: b.mime, bytes, hash: lopeHost.md5(bytes) });
+  }
+  return out;
+}
+)};
+const _compareModules = function _compareModules(readModules){return(
+// Each module that both a notebook and a source have: "current"; "old", a version the source had before;
+// "changed", one it never had; or "differs", when the source is a notebook and keeps no versions.
+(html, source) => {
+  const theirs = readModules(source.html), rows = [];
+  for (const m of readModules(html).values()) {
+    const t = theirs.get(m.id);
+    if (!t) continue;
+    const spec = source.specs?.get(m.id), state = spec?.state ?? [];
+    const seen = [], judge = (what, known) => seen.push({ what, state: !source.specs ? "differs" : known ? "old" : "changed" });
+    if (m.hash !== t.hash) judge("code", spec?.versions?.includes(m.hash));
+    for (const [name, f] of t.files) {
+      const mine = m.files.get(name);
+      if (!mine) judge(`${ name } is missing`, true);
+      else if (mine.hash !== f.hash && !state.includes(name)) judge(name, spec?.files?.[name]?.was?.includes(mine.hash));
+    }
+    const is = s => seen.some(x => x.state === s);
+    rows.push({ id: m.id, state: is("changed") ? "changed" : is("differs") ? "differs" : is("old") ? "old" : "current", hash: m.hash, latest: t.hash, what: seen.map(x => x.what) });
+  }
+  return rows.sort((a, b) => a.id < b.id ? -1 : 1);
+}
+)};
+const _importsOfModule = function _importsOfModule(extractModuleInfo){return(
+// The module ids a module's source imports, without the @version of a d/<hash>. Only define(), which the toolchain
+// writes last, is read: the cells before it can hold an example of an import in a string.
+source => [...source.slice(Math.max(0, source.lastIndexOf("export default function define"))).matchAll(/main\.define\("module [^"]+",\s*([^\n]+?)\);/g)].map(m => {
+  const i = extractModuleInfo(m[1].trim()) ?? {};
+  return i.namespace && i.notebook ? `@${ i.namespace }/${ i.notebook }` : i.id ? `d/${ i.id }` : null;
+}).filter(Boolean)
+)};
+const _updateModules = function _updateModules(scanBlocks,readModules,importsOfModule,lopemodule){return(
+// The notebook with these modules taken from the source, and what they import that the notebook lacks. Only
+// those blocks change: the rest of the page, its block order and its prerender stay. A module whose new import is in
+// neither place is refused. With filesOnly a module's code stays, and only its missing and earlier files are taken.
+async (html, source, ids, filesOnly = false) => {
+  const mine = readModules(html), theirs = readModules(source.html);
+  const bare = id => id.replace(/^(d\/[^@]+)@.*$/, "$1");
+  const have = new Set([...mine.keys()].map(bare));
+  const updated = [], added = [], refused = [], edits = [];
+  const blocksFor = async (t, names) => {
+    const text = await lopemodule({ url: t.id, source: t.source, fileAttachments: new Map(names.map(n => [n, { bytes: t.files.get(n).bytes, mime: t.files.get(n).mime }])) });
+    const bs = scanBlocks(text);
+    return { files: bs.slice(0, -1).map(b => text.slice(b.start, b.end)), module: text.slice(bs.at(-1).start, bs.at(-1).end) };
+  };
+  for (const id of ids) {
+    const m = mine.get(id), t = theirs.get(id), state = source.specs?.get(id)?.state ?? [];
+    const before = new Set(importsOfModule(m.source)), bring = [], lost = [], queue = filesOnly ? [] : importsOfModule(t.source).map(d => [d, before.has(d)]);
+    const seen = new Set();
+    while (queue.length) {
+      const [d, was] = queue.pop();
+      if (have.has(d) || seen.has(d)) continue;
+      seen.add(d);
+      const dep = theirs.get(d);
+      if (dep) { bring.push(d); queue.push(...importsOfModule(dep.source).map(x => [x, false])); }
+      else if (!was) lost.push(d); // one it lacked already is not this update's to mend
+    }
+    if (lost.length) { refused.push({ id, missing: lost }); continue; }
+    let before_ = "";
+    for (const d of bring) {
+      const dep = theirs.get(d), b = await blocksFor(dep, [...dep.files.keys()]);
+      before_ += [...b.files, b.module].join("\n\n") + "\n\n";
+      have.add(d); added.push(d);
+    }
+    const names = [...t.files.keys()].filter(n => { const f = m.files.get(n); return !f || f.hash !== t.files.get(n).hash && !state.includes(n) && (!filesOnly || source.specs?.get(id)?.files?.[n]?.was?.includes(f.hash)); });
+    const b = await blocksFor(t, names);
+    names.forEach((n, i) => {
+      const f = m.files.get(n);
+      if (f) edits.push([f.block.start, f.block.end, b.files[i]]);
+      else before_ += b.files[i] + "\n\n"; // a file goes before its module, which reads it as it loads
+    });
+    edits.push([m.block.start, m.block.end, before_ + (filesOnly || m.hash === t.hash ? html.slice(m.block.start, m.block.end) : b.module)]);
+    updated.push(id);
+  }
+  let next = html;
+  for (const [s, e, text] of edits.sort((a, b) => b[0] - a[0])) next = next.slice(0, s) + text + next.slice(e);
+  const after = readModules(next), ids_ = new Set(scanBlocks(next).map(b => b.id));
+  const gone = scanBlocks(html).filter(b => !ids_.has(b.id)), wrong = [...updated, ...added].filter(id => after.get(id)?.hash !== (filesOnly ? mine : theirs).get(id).hash);
+  if (gone.length || wrong.length) throw new Error(`the update would damage the notebook: ${ [...gone.map(b => `${ b.id } lost`), ...wrong.map(id => `${ id } not as in the source`)].join(", ") }`);
+  return { html: next, updated, added, refused };
+}
+)};
+const _diffCells = function _diffCells(){return(
+// Two moduleCells results, cell by cell: names that only one has, and names whose code or inputs differ. The
+// function's own name is left out: it can be an id that differs between two exports. Unnamed cells go by their code.
+(a, b) => {
+  const index = cells => {
+    const m = new Map(), free = k => { let i = 1, n = k; while (m.has(n)) n = `${ k } (${ ++i })`; return n; };
+    for (const c of cells) {
+      const code = String(c.fn).replace(/^(async )?function(\*?) ?[\w$]*/, "$1function$2").trim(), text = `${ c.inputs.join() }\n${ code }`;
+      m.set(free(c.name ?? `(unnamed) ${ code.replace(/\s+/g, " ").slice(0, 60) }`), text);
+    }
+    return m;
+  };
+  const x = index(a.cells), y = index(b.cells), imports = m => new Set(m.imports.flatMap(i => i.names.map(n => `${ n } from ${ i.module }`)));
+  const i = imports(a), j = imports(b), less = (p, q) => [...p.keys()].filter(k => !q.has(k));
+  return { removed: less(x, y), added: less(y, x), changed: [...x.keys()].filter(k => y.has(k) && x.get(k) !== y.get(k)), importsRemoved: less(i, j), importsAdded: less(j, i) };
+}
+)};
 const _usage = function _usage(VERSION){return(
 `lope ${ VERSION }: work with lopecode notebooks from the command line
 
@@ -322,6 +462,10 @@ usage: lope <command> [args]
   cat <addr> [-o path]          print a module, a cell, a file or a block
   unbundle <nb.html> [dir]      write a notebook as a directory of files
   bundle <dir> [-o nb.html]     write a directory back as a notebook
+  diff <addr> <addr>            the cells that differ between two copies of a module
+  outdated <nb.html> --from s   which modules are behind s, a directory of modules or a notebook
+  update <nb.html> [@mod…] --from s   take the newer ones
+  publish <nb.html:@mod> --to dir     put a module into a directory of modules
   test <addr> [--filter s] …    run the test_* cells, without a browser (needs Bun)
   help [command]                this text, or one command's
   version                       print the version
@@ -368,13 +512,20 @@ const _testReport = function _testReport(VERSION){return(
   }
 })
 )};
-const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,moduleCells,scanBlocks,blockKinds,unbundle,bundleDir,spec,testReport,lopeHost){return(
+const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,moduleCells,scanBlocks,blockKinds,unbundle,bundleDir,spec,testReport,readSource,readModules,compareModules,updateModules,importsOfModule,diffCells,lopeHost){return(
 (() => {
   const fs = lopeHost.fs;
   const kb = n => n < 1024 ? `${ n } B` : n < 1048576 ? `${ (n / 1024).toFixed(1) } KB` : `${ (n / 1048576).toFixed(1) } MB`;
   const flag = (args, name) => { const i = args.indexOf(name); if (i === -1) return undefined; const v = args[i + 1]; args.splice(i, 2); return v ?? ""; };
   const has = (args, name) => { const i = args.indexOf(name); if (i === -1) return false; args.splice(i, 1); return true; };
   const read = p => { try { return fs.readText(p); } catch (e) { throw new Error(`cannot read ${ p }: ${ e.code ?? e.message }`); } };
+  // the rows of compareModules, with the modules that the notebook's sibling .json calls drafts marked so
+  const withDrafts = (nb, rows) => {
+    let text = null;
+    try { text = /\.html$/.test(nb) ? fs.readText(nb.replace(/\.html$/, ".json")) : null; } catch {}
+    const draft = JSON.parse(text)?.draft ?? [];
+    return rows.map(r => r.state !== "current" && draft.includes(r.id) ? { ...r, state: "draft" } : r);
+  };
   // the block and its kind (module, file, style, …)
   const findBlock = (html, id) => {
     const blocks = scanBlocks(html);
@@ -407,7 +558,7 @@ const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,mod
           return { out: JSON.stringify(specs, null, 2), err: skipped.join("\n") || undefined };
         }
         const a = parseAddress(args[0]);
-        const html = read(a.notebook);
+        const html = readSource(a.notebook).html;
         if (!a.id) {
           const info = notebookInfo(html);
           if (json) return JSON.stringify(info, null, 2);
@@ -426,7 +577,7 @@ const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,mod
         const b = findBlock(html, a.id);
         if (!b) throw new Error(`${ a.notebook } has no block ${ a.id }`);
         if (b.kind !== "module") return { code: 1, err: `lope: ${ a.id } is a ${ b.kind } block, not a module; try: lope cat ${ args[0] }` };
-        const { cells, imports } = await moduleCells(a.notebook, b.id);
+        const { cells, imports } = await moduleCells(a.notebook, b.id, html);
         if (json) return JSON.stringify({ id: b.id, cells: cells.map(c => ({ name: c.name, pid: c.pid, inputs: c.inputs })), imports }, null, 2);
         const lines = [`${ b.id }: ${ cells.length } cells, ${ imports.length } imports`];
         for (const c of cells) lines.push(`  ${ c.name ?? `(anonymous ${ c.pid ?? "" })`.replace(" )", ")") }${ c.inputs.length ? `  <- ${ c.inputs.join(", ") }` : "" }`);
@@ -442,13 +593,13 @@ const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,mod
         if (args.length !== 1) return null;
         const a = parseAddress(args[0]);
         if (!a.id) return { code: 2, err: "lope cat: give an address inside the notebook, e.g. nb.html:@user/module (lope ls nb.html lists them)" };
-        const html = read(a.notebook);
+        const html = readSource(a.notebook).html;
         const b = findBlock(html, a.id);
         if (!b) throw new Error(`${ a.notebook } has no block ${ a.id }`);
         let out;
         if (a.cell != null) {
           if (b.kind !== "module") return { code: 1, err: `lope cat: ${ a.id } is a ${ b.kind } block; only a module has cells` };
-          const { cells } = await moduleCells(a.notebook, b.id);
+          const { cells } = await moduleCells(a.notebook, b.id, html);
           const c = cells.find(c => c.name === a.cell) ?? cells.find(c => c.pid === a.cell);
           if (!c) throw new Error(`${ b.id } has no cell ${ a.cell }`);
           out = String(c.fn);
@@ -491,6 +642,122 @@ const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,mod
         const html = await bundleDir(dir);
         fs.write(out, html);
         return { err: `${ out }: ${ html.length } chars` };
+      }
+    },
+    diff: {
+      args: "<addr> <addr> [--json]",
+      help: "List the cells, imports and files that differ between two copies of a module. The second may leave the module out: lope diff a.html:@user/mod b.html. lope cat <addr>#cell prints one side of a cell.",
+      async run(args) {
+        const json = has(args, "--json");
+        if (args.length !== 2) return null;
+        const [a, b] = args.map(parseAddress);
+        b.id ??= a.id;
+        if (!a.id || a.cell || b.cell) return { code: 2, err: "lope diff: give a module, e.g. nb.html:@user/mod other.html" };
+        const [p, q] = [a, b].map(x => { const { html } = readSource(x.notebook), m = readModules(html).get(x.id); if (!m) throw new Error(`${ x.notebook } has no module ${ x.id }`); return { html, files: m.files }; });
+        const d = diffCells(await moduleCells(a.notebook, a.id, p.html), await moduleCells(b.notebook, b.id, q.html));
+        d.files = [...new Set([...p.files.keys(), ...q.files.keys()])].filter(n => p.files.get(n)?.hash !== q.files.get(n)?.hash);
+        if (json) return JSON.stringify(d, null, 2);
+        const lines = [["changed", d.changed], [`only in ${ a.notebook }`, d.removed], [`only in ${ b.notebook }`, d.added], [`imported only in ${ a.notebook }`, d.importsRemoved], [`imported only in ${ b.notebook }`, d.importsAdded], ["files", d.files]]
+          .filter(([, l]) => l.length).map(([k, l]) => `${ k } (${ l.length }): ${ l.join(", ") }`);
+        return lines.join("\n") || "nothing differs";
+      }
+    },
+    outdated: {
+      args: "<nb.html> --from <dir|nb.html> [--json]",
+      help: `Compare the notebook's modules with the same modules in a source. Modules the source does not have are not listed.
+With a directory of modules (lope publish makes one), which keeps the hashes of earlier versions:
+  old        the notebook has a version the source had before; lope update takes the newer one
+  changed    it has a version the source never had: changed here, or in a copy of it
+With a notebook, which keeps none, a difference is only: differs.
+  draft      the notebook's sibling .json names it in "draft": [ids]: meant to be different, so not listed
+Exit code 3 when a module is listed.`,
+      async run(args) {
+        const json = has(args, "--json"), from = flag(args, "--from");
+        if (args.length !== 1 || !from) return null;
+        const rows = withDrafts(args[0], compareModules(read(args[0]), readSource(from)));
+        const out = rows.filter(r => r.state !== "current" && r.state !== "draft"), drafts = rows.filter(r => r.state === "draft").length, code = out.length ? 3 : 0;
+        if (json) return { out: JSON.stringify(rows, null, 2), code };
+        const w = Math.max(0, ...out.map(r => r.id.length));
+        return { out: [...out.map(r => `${ r.state.padEnd(8) } ${ r.id.padEnd(w) }  ${ r.what.join(", ") }`), `${ rows.length } modules also in ${ from }: ${ rows.length - out.length - drafts } current, ${ out.length } not${ drafts ? `, ${ drafts } draft` : "" }`].join("\n"), code };
+      }
+    },
+    update: {
+      args: "<nb.html> [@user/mod…] --from <dir|nb.html> [--files] [--dry-run] [-o out.html]",
+      help: `Replace the notebook's old modules (see lope outdated) with the source's, all together, and add what they import that the notebook lacks. Nothing else in the file changes.
+With no module named, only those that are "old" are taken. A "changed", "differs" or "draft" module is replaced only when it is named, and what it held is lost.
+--files takes only the files that the named modules lack or have an earlier version of, and leaves their code.
+A file the source lists as state, such as saved settings, is kept. When a new version imports a module that neither has, nothing is written (exit 1): put that module into the source, or name the modules to take.`,
+      async run(args) {
+        const from = flag(args, "--from"), o = flag(args, "-o"), dry = has(args, "--dry-run"), filesOnly = has(args, "--files");
+        const [nb, ...named] = args;
+        if (filesOnly && !named.length) return { code: 2, err: "lope update: --files needs the modules by name" };
+        if (!nb || !from || named.some(n => n.startsWith("-"))) return null;
+        const html = read(nb), source = readSource(from), rows = withDrafts(nb, compareModules(html, source));
+        for (const n of named) if (!rows.some(r => r.id === n)) throw new Error(`${ n } is not in both ${ nb } and ${ from }`);
+        const take = rows.filter(r => r.state !== "current" && (named.length ? named.includes(r.id) : r.state === "old"));
+        const left = named.length ? [] : rows.filter(r => r.state !== "current" && r.state !== "old" && r.what.length);
+        const u = await updateModules(html, source, take.map(r => r.id), filesOnly);
+        if (u.refused.length) return { code: 1, err: [...u.refused.map(r => `refused ${ r.id }: it imports ${ r.missing.join(", ") }, which neither ${ nb } nor ${ from } has`), "nothing was written"].join("\n") };
+        if (!dry && (u.html !== html || o)) fs.write(o ?? nb, u.html);
+        const lines = [
+          ...u.updated.map(id => `${ dry ? "would update" : "updated" } ${ id }`),
+          ...u.added.map(id => `${ dry ? "would add" : "added" } ${ id }, which they import`),
+          ...left.map(r => `left ${ r.id }: ${ r.state } (${ r.what.join(", ") }); name it to replace it`),
+          `${ u.updated.length } updated, ${ u.added.length } added, ${ left.length } left`];
+        return lines.join("\n");
+      }
+    },
+    publish: {
+      args: "<nb.html:@user/mod> --to <dir> [--base <hash>] [--drop <file>,…] [--revert] [--dry-run]",
+      help: `Put the notebook's copy of a module, with its files, into a directory of modules, as its latest version: @user/mod.js, @user/mod.json and @user/mod/<files>. The directory is made when it does not exist. The version it replaces is added to the list of earlier ones in @user/mod.json, which is how lope outdated knows an old copy.
+
+To replace a version, say which one your copy was made from; when that is not the latest any more, somebody changed the module since, and nothing is written:
+  --base <hash>     the hash of the module before you changed it (lope ls --spec), or its first 8 characters or more. It covers the code, not the files
+Refused as well, unless you ask for it:
+  --revert          the code or a file is one of the earlier versions: make it the latest again. Needs no --base when the code is one
+  --drop <file>,…   the copy lacks files that the latest has: take them out`,
+      async run(args) {
+        const to = flag(args, "--to")?.replace(/\/$/, ""), dry = has(args, "--dry-run"), revert = has(args, "--revert"), given = flag(args, "--base"), drop = (flag(args, "--drop") ?? "").split(",");
+        if (args.length !== 1 || !to) return null;
+        const a = parseAddress(args[0]);
+        if (!a.id || a.cell) return { code: 2, err: "lope publish: give one module, e.g. nb.html:@user/mod" };
+        const m = readModules(read(a.notebook)).get(a.id);
+        if (!m) throw new Error(`${ a.notebook } has no module ${ a.id }`);
+        if (!/^@[^/]+\/[^/]+$/.test(m.id)) throw new Error(`${ m.id } is not a @user/name module`);
+        const base = `${ to }/${ m.id }`;
+        const names = [...m.files.keys()];
+        if (names.some(n => !inside(n))) throw new Error(`${ m.id } has a file that would be written outside ${ base }`);
+        const text = p => { try { return fs.readText(p); } catch { return null; } };
+        const no = why => ({ code: 1, err: `lope publish: ${ why }. Nothing was written` });
+        const old = JSON.parse(text(`${ base }.json`)), state = old?.state ?? [];
+        if (!old && text(`${ base }.js`) != null) return no(`${ base }.js is there without a .json, so ${ to } is not a directory of modules that lope made`);
+        const files = {}, writes = [], back = old?.versions.includes(m.hash) ? ["its code"] : [];
+        for (const n of names) {
+          const f = m.files.get(n), was = old?.files?.[n];
+          if (was && (state.includes(n) || was.hash === f.hash)) { files[n] = was; continue; }
+          if (was?.was?.includes(f.hash)) back.push(n);
+          files[n] = { mime: f.mime, hash: f.hash, ...(was ? { was: [...(was.was ?? []).filter(h => h !== f.hash), was.hash] } : {}) };
+          writes.push([`${ base }/${ n }`, f.bytes]);
+        }
+        for (const n of state) if (!files[n] && old.files?.[n]) files[n] = old.files[n];
+        const gone = Object.keys(old?.files ?? {}).filter(n => !files[n]);
+        if (old && old.hash === m.hash && !writes.length && !gone.length) return { err: `${ base }: already the latest` };
+        if (back.length && !revert) return no(`${ back.join(", ") } in ${ a.notebook } is an earlier version of ${ m.id }: ${ back[0] === "its code" ? "take the latest" : "take the latest files and keep the code" } with lope update ${ a.notebook } ${ m.id } --from ${ to }${ back[0] === "its code" ? "" : " --files" }, or use --revert to make the earlier one the latest for all`);
+        if (old && back[0] !== "its code") {
+          if (!given) return no(`${ to } has a version of ${ m.id } already. Give --base, the hash of the version that ${ a.notebook } had before it was changed`);
+          if (given.length < 8 || !old.hash.startsWith(given)) {
+            const i = given.length < 8 ? -1 : old.versions.findIndex(h => h.startsWith(given));
+            return no(i === -1 ? `${ given } is no version of ${ m.id } in ${ to }` : `${ m.id } was changed ${ old.versions.length - i } times since ${ given }. Bring those changes into ${ a.notebook } first (lope diff ${ a.notebook }:${ m.id } ${ to }), then give --base ${ old.hash.slice(0, 12) }`);
+          }
+        }
+        const fresh = old ? Object.keys(files).filter(n => !old.files?.[n]) : [];
+        const missing = gone.filter(n => !drop.includes(n));
+        if (missing.length) return no(`${ a.notebook } lacks files of ${ m.id }: ${ missing.join(", ") }. Add them, or take them out with --drop ${ missing.join(",") }`);
+        const deps = [...new Set(importsOfModule(m.source))];
+        const spec = { hash: m.hash, ...(deps.length ? { dependsOn: deps } : {}), ...(Object.keys(files).length ? { files } : {}), ...(state.length ? { state } : {}), versions: [...(old?.versions ?? []).filter(h => h !== m.hash), ...(old && old.hash !== m.hash ? [old.hash] : [])] };
+        writes.push([`${ base }.js`, m.source + "\n"], [`${ base }.json`, JSON.stringify(spec, null, 2) + "\n"]);
+        if (!dry) for (const [p, data] of writes) fs.write(p, data);
+        return { err: `${ base }: ${ dry ? "would be " : "" }${ old ? `version ${ spec.versions.length + 1 }` : "a new module" }, ${ writes.length } files written${ fresh.length ? `; now also has ${ fresh.join(", ") }` : "" }${ gone.length ? `; no longer has ${ gone.join(", ") }: delete ${ gone.map(n => `${ base }/${ n }`).join(", ") }` : "" }` };
       }
     },
     test: {
@@ -615,10 +882,17 @@ export default function define(runtime, observer) {
   $def("_moduleCells", "moduleCells", ["lopeHost"], _moduleCells);
   $def("_spec", "spec", ["extractModuleInfo","lopeHost"], _spec);
   $def("_testReport", "testReport", ["VERSION"], _testReport);
+  $def("_readSource", "readSource", ["lopeHost"], _readSource);
+  $def("_readModules", "readModules", ["scanBlocks","blockKinds","lopeHost"], _readModules);
+  $def("_compareModules", "compareModules", ["readModules"], _compareModules);
+  $def("_importsOfModule", "importsOfModule", ["extractModuleInfo"], _importsOfModule);
+  $def("_updateModules", "updateModules", ["scanBlocks","readModules","importsOfModule","lopemodule"], _updateModules);
+  $def("_diffCells", "diffCells", [], _diffCells);
   $def("_usage", "usage", ["VERSION"], _usage);
-  $def("_commands", "commands", ["VERSION","usage","parseAddress","notebookInfo","moduleCells","scanBlocks","blockKinds","unbundle","bundleDir","spec","testReport","lopeHost"], _commands);
+  $def("_commands", "commands", ["VERSION","usage","parseAddress","notebookInfo","moduleCells","scanBlocks","blockKinds","unbundle","bundleDir","spec","testReport","readSource","readModules","compareModules","updateModules","importsOfModule","diffCells","lopeHost"], _commands);
   $def("_main", "main", ["argv","commands","usage"], _main);
   main.define("bundle", ["module @tomlarkworthy/exporter-3", "@variable"], (_, v) => v.import("bundle", _));
+  main.define("lopemodule", ["module @tomlarkworthy/exporter-3", "@variable"], (_, v) => v.import("lopemodule", _));
   main.define("diskDataUrl", ["module @tomlarkworthy/exporter-3", "@variable"], (_, v) => v.import("diskDataUrl", _));
   main.define("module @tomlarkworthy/observablejs-toolchain", async () => runtime.module((await import("/@tomlarkworthy/observablejs-toolchain.js?v=4")).default));
   main.define("extractModuleInfo", ["module @tomlarkworthy/observablejs-toolchain", "@variable"], (_, v) => v.import("extractModuleInfo", _));

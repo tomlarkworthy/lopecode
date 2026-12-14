@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -273,4 +273,175 @@ test("ls --spec ends on a truncated file; an unreadable one is named on stderr a
     assert.deepEqual(JSON.parse(r.stdout).map(s => s.notebook), ["trunc"]);
     assert.match(r.stderr, /skipped .*locked\.html/);
   } finally { rmSync(t, { recursive: true, force: true }); }
+});
+
+// --- a directory of modules: publish, outdated, update, diff. Small notebooks, made here.
+const page = (blocks) => `<!DOCTYPE html>\n<html><head><title>t</title></head><body>\n${blocks.join("\n\n")}\n\n<!-- Bootloader -->\n${block("bootconf.json", "application/json", '{"mains":["@a/app"]}')}\n</body></html>\n`;
+const mod = (id, { value = "1", imports = [] } = {}) => block(id, "application/javascript", `const _x = function _x(){return(\n${value}\n)};
+export default function define(runtime, observer) {
+  const main = runtime.module();
+  main.variable(observer("x")).define("x", [], _x);
+${imports.map((d) => `  main.define("module ${d}", async () => runtime.module((await import("/${d}.js?v=4")).default));\n`).join("")}  return main;
+}`).trimEnd();
+const file = (id, text) => block(id, "text/plain", Buffer.from(text).toString("base64"), "base64").trimEnd();
+const lib = (f) => () => {
+  const t = mkdtempSync(join(tmpdir(), "lope-lib-"));
+  const nb = (name, ...blocks) => { writeFileSync(`${t}/${name}`, page(blocks)); return `${t}/${name}`; };
+  const spec = (id) => JSON.parse(readFileSync(`${t}/lib/${id}.json`, "utf8"));
+  const publish = (path, id, ...a) => { const base = existsSync(`${t}/lib/${id}.json`) ? ["--base", spec(id).hash] : [], r = lope("publish", `${path}:${id}`, "--to", `${t}/lib`, ...base, ...a); assert.equal(r.status, 0, r.stderr); };
+  const refused = (why, path, id, ...a) => { const before = JSON.stringify(spec(id)), r = lope("publish", `${path}:${id}`, "--to", `${t}/lib`, ...a); assert.equal(r.status, 1, r.stderr); assert.match(r.stderr, why); assert.equal(JSON.stringify(spec(id)), before); };
+  const state = (path, ...a) => Object.fromEntries(JSON.parse(lope("outdated", path, "--from", `${t}/lib`, "--json", ...a).stdout).map((r) => [r.id, r.state]));
+  try { f({ t, nb, publish, refused, state, lib: `${t}/lib`, spec }); } finally { rmSync(t, { recursive: true, force: true }); }
+};
+test("outdated tells an old copy from a changed one; update takes the new version and only that block", lib(({ nb, publish, state, lib, spec }) => {
+  const old = nb("old.html", mod("@a/app", { value: '"app"', imports: ["@a/m"] }), mod("@a/m"));
+  publish(old, "@a/m");
+  publish(nb("new.html", mod("@a/m", { value: "2" })), "@a/m");
+  assert.equal(spec("@a/m").versions.length, 1);
+  const changed = nb("changed.html", mod("@a/m", { value: "3" }));
+  assert.deepEqual(state(old), { "@a/m": "old" });
+  assert.deepEqual(state(changed), { "@a/m": "changed" });
+  assert.equal(lope("outdated", old, "--from", lib).status, 3);
+  const before = readFileSync(old, "utf8");
+  assert.equal(lope("update", old, "--from", lib, "--dry-run").status, 0);
+  assert.equal(readFileSync(old, "utf8"), before);
+  assert.equal(lope("update", old, "--from", lib).status, 0);
+  const after = readFileSync(old, "utf8"), without = (h) => h.replace(/<script id="@a\/m"[\s\S]*?<\/script>/, "");
+  assert.notEqual(after, before);
+  assert.equal(without(after), without(before));
+  assert.deepEqual(state(old), { "@a/m": "current" });
+  assert.equal(lope("outdated", old, "--from", lib).status, 0);
+  // a changed copy is kept until it is named
+  const kept = readFileSync(changed, "utf8"), r = lope("update", changed, "--from", lib);
+  assert.match(r.stdout, /left @a\/m: changed/);
+  assert.equal(readFileSync(changed, "utf8"), kept);
+  lope("update", changed, "@a/m", "--from", lib);
+  assert.deepEqual(state(changed), { "@a/m": "current" });
+}));
+test("publish refuses an earlier version; --revert makes it the latest again", lib(({ nb, publish, refused, state, lib, spec }) => {
+  const one = nb("1.html", mod("@a/m")), two = nb("2.html", mod("@a/m", { value: "2" }));
+  publish(one, "@a/m");
+  publish(two, "@a/m");
+  const was = spec("@a/m");
+  refused(/its code .* is an earlier version/, one, "@a/m", "--base", was.hash);
+  assert.equal(lope("publish", `${one}:@a/m`, "--to", lib, "--revert").status, 0);
+  assert.deepEqual([spec("@a/m").hash, spec("@a/m").versions], [was.versions[0], [was.hash]]);
+  assert.deepEqual([state(one), state(two)], [{ "@a/m": "current" }, { "@a/m": "old" }]);
+}));
+test("two people change the same version: the second is told, and loses nothing for either", lib(({ nb, publish, refused, spec }) => {
+  publish(nb("base.html", mod("@a/m")), "@a/m");
+  const base = spec("@a/m").hash, bob = nb("bob.html", mod("@a/m", { value: '"bob"' }));
+  publish(nb("alice.html", mod("@a/m", { value: '"alice"' })), "@a/m");
+  refused(/Give --base/, bob, "@a/m");
+  refused(/changed 1 times since/, bob, "@a/m", "--base", base);
+  refused(/is no version/, bob, "@a/m", "--base", "0123456789ab");
+  refused(/is no version/, bob, "@a/m", "--base", spec("@a/m").hash.slice(0, 3));
+  publish(nb("both.html", mod("@a/m", { value: '"alice and bob"' })), "@a/m");
+  assert.equal(spec("@a/m").versions.length, 2);
+}));
+test("publish refuses an earlier file and a file left out", lib(({ nb, publish, refused, lib, spec }) => {
+  const one = nb("1.html", file("@a/m/f.txt", "one"), mod("@a/m")), two = nb("2.html", file("@a/m/f.txt", "two"), mod("@a/m"));
+  publish(one, "@a/m"); publish(two, "@a/m");
+  const hash = spec("@a/m").hash;
+  refused(/f\.txt .* is an earlier version/, one, "@a/m", "--base", hash);
+  refused(/f\.txt .* is an earlier version/, nb("3.html", file("@a/m/f.txt", "one"), mod("@a/m", { value: "3" })), "@a/m", "--base", hash);
+  // the command that the refusal names keeps the new code
+  const mine = nb("5.html", file("@a/m/f.txt", "one"), mod("@a/m", { value: "5" })), r = lope("publish", `${mine}:@a/m`, "--to", lib, "--base", hash);
+  const cmd = /lope (update .*? --files)/.exec(r.stderr)[1].split(" ");
+  assert.equal(lope(...cmd).status, 0);
+  assert.equal(lope("cat", `${mine}:@a/m/f.txt`).stdout, "two"); assert.match(lope("cat", `${mine}:@a/m#x`).stdout, /5/);
+  assert.equal(lope("update", mine, "--files", "--from", lib).status, 2);
+  const without = nb("4.html", mod("@a/m", { value: "4" }));
+  refused(/lacks files of @a\/m: f\.txt/, without, "@a/m", "--base", hash);
+  publish(one, "@a/m", "--revert");
+  assert.equal(readFileSync(`${lib}/@a/m/f.txt`, "utf8"), "one");
+  assert.ok(!spec("@a/m").files["f.txt"].was.includes(spec("@a/m").files["f.txt"].hash));
+  publish(without, "@a/m", "--drop", "f.txt");
+  assert.equal(spec("@a/m").files, undefined);
+  assert.match(lope("publish", `${mine}:@a/m`, "--to", lib, "--base", spec("@a/m").hash).stderr, /now also has f\.txt/);
+}));
+test("publish leaves a .js alone that no .json describes", lib(({ t, nb }) => {
+  mkdirSync(`${t}/lib/@a`, { recursive: true }); writeFileSync(`${t}/lib/@a/m.js`, "mine");
+  assert.equal(lope("publish", `${nb("1.html", mod("@a/m"))}:@a/m`, "--to", `${t}/lib`).status, 1);
+  assert.equal(readFileSync(`${t}/lib/@a/m.js`, "utf8"), "mine");
+}));
+test("a draft is not listed, and is replaced only when it is named", lib(({ t, nb, publish, state, lib }) => {
+  const one = nb("1.html", mod("@a/m"), mod("@a/n"));
+  publish(one, "@a/m"); publish(one, "@a/n");
+  const two = nb("2.html", mod("@a/m", { value: "2" }), mod("@a/n", { value: "2" }));
+  publish(two, "@a/m"); publish(two, "@a/n");
+  writeFileSync(`${t}/1.json`, JSON.stringify({ draft: ["@a/m"] }));
+  assert.doesNotMatch(lope("outdated", one, "--from", lib).stdout, /@a\/m/);
+  assert.match(lope("update", one, "--from", lib).stdout, /left @a\/m: draft/);
+  assert.deepEqual(state(one), { "@a/m": "draft", "@a/n": "current" });
+  assert.equal(lope("outdated", one, "--from", lib).status, 0);
+  lope("update", one, "@a/m", "--from", lib);
+  assert.deepEqual(state(one), { "@a/m": "current", "@a/n": "current" });
+}));
+test("an update with one module refused writes nothing; an import in a string is none", lib(({ nb, publish, state, lib }) => {
+  const one = nb("1.html", mod("@a/m"), mod("@a/n"));
+  publish(one, "@a/m"); publish(one, "@a/n");
+  publish(nb("2.html", mod("@a/m", { value: "`\n  main.define(\"module @a/none\", async () => runtime.module((await import(\"/@a/none.js?v=4\")).default));\n`" })), "@a/m");
+  publish(nb("3.html", mod("@a/n", { imports: ["@a/none"] })), "@a/n");
+  const before = readFileSync(one, "utf8"), r = lope("update", one, "--from", lib);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /refused @a\/n: it imports @a\/none/); assert.doesNotMatch(r.stderr, /refused @a\/m/);
+  assert.equal(readFileSync(one, "utf8"), before);
+  assert.equal(lope("update", one, "@a/m", "--from", lib).status, 0);
+  assert.deepEqual(state(one), { "@a/m": "current", "@a/n": "old" });
+}));
+test("files: an old one is replaced, a missing one goes in before its module, state is kept", lib(({ t, nb, publish, state, lib, spec }) => {
+  const old = nb("old.html", file("@a/m/a%40b.txt", "one"), file("@a/m/saved.json", "mine"), mod("@a/m"));
+  publish(old, "@a/m");
+  assert.equal(readFileSync(`${lib}/@a/m/a@b.txt`, "utf8"), "one");
+  const s = spec("@a/m");
+  writeFileSync(`${lib}/@a/m.json`, JSON.stringify({ ...s, state: ["saved.json"] }));
+  publish(nb("new.html", file("@a/m/a%40b.txt", "two"), file("@a/m/saved.json", "theirs"), file("@a/m/c.txt", "new"), mod("@a/m")), "@a/m");
+  assert.equal(readFileSync(`${lib}/@a/m/saved.json`, "utf8"), "mine");
+  assert.deepEqual(spec("@a/m").state, ["saved.json"]);
+  assert.equal(spec("@a/m").files["a@b.txt"].was.length, 1);
+  const own = nb("own.html", file("@a/m/a%40b.txt", "one"), file("@a/m/saved.json", "my settings"), mod("@a/m"));
+  assert.deepEqual(state(own), { "@a/m": "old" });
+  lope("update", own, "--from", lib);
+  const cat = (n) => lope("cat", `${own}:@a/m/${n}`).stdout, html = readFileSync(own, "utf8");
+  assert.deepEqual([cat("a@b.txt"), cat("saved.json"), cat("c.txt")], ["two", "my settings", "new"]);
+  assert.ok(html.indexOf('"@a/m/c.txt"') < html.indexOf('"@a/m"'));
+  assert.deepEqual(state(nb("edited.html", file("@a/m/a%40b.txt", "edited"), file("@a/m/c.txt", "new"), file("@a/m/saved.json", "x"), mod("@a/m"))), { "@a/m": "changed" });
+  // the directory reads like a notebook
+  assert.equal(lope("cat", `${lib}:@a/m/a@b.txt`).stdout, "two");
+  assert.match(lope("cat", `${lib}:@a/m#x`).stdout, /1/);
+}));
+test("update brings the imports a notebook lacks, and refuses one that nobody has", lib(({ nb, publish, state, lib }) => {
+  const v1 = nb("v1.html", mod("@a/m")), v2 = nb("v2.html", mod("@a/m", { value: "2", imports: ["@a/dep"] }), mod("@a/dep", { imports: ["@a/deep"] }), mod("@a/deep"));
+  publish(v1, "@a/m"); publish(v2, "@a/m");
+  const before = readFileSync(v1, "utf8"), no = lope("update", v1, "--from", lib);
+  assert.equal(no.status, 1);
+  assert.match(no.stderr, /refused @a\/m: it imports @a\/dep/);
+  assert.equal(readFileSync(v1, "utf8"), before);
+  publish(v2, "@a/dep"); publish(v2, "@a/deep");
+  assert.equal(lope("update", v1, "--from", lib).status, 0);
+  assert.deepEqual(state(v1), { "@a/m": "current", "@a/dep": "current", "@a/deep": "current" });
+}));
+test("from a notebook, which keeps no versions: differs, and update needs the name", lib(({ nb }) => {
+  const a = nb("a.html", mod("@a/m")), b = nb("b.html", mod("@a/m", { value: "2" }));
+  assert.match(lope("outdated", a, "--from", b).stdout, /differs +@a\/m/);
+  assert.match(lope("update", a, "--from", b).stdout, /0 updated/);
+  assert.match(lope("update", a, "@a/m", "--from", b).stdout, /1 updated/);
+  assert.equal(lope("diff", `${a}:@a/m`, b).stdout, "nothing differs\n");
+}));
+test("diff names the cells and imports that differ", lib(({ nb }) => {
+  const r = JSON.parse(lope("diff", `${nb("a.html", mod("@a/m"))}:@a/m`, nb("b.html", mod("@a/m", { value: "2" })), "--json").stdout);
+  assert.deepEqual(r, { removed: [], added: [], changed: ["x"], importsRemoved: [], importsAdded: [], files: [] });
+  const two = (n, f) => `${block("@a/m", "application/javascript", `const long = "${"x".repeat(70)}";
+export default function define(runtime, observer) {
+  const main = runtime.module();
+  main.variable(observer()).define(["md"], function(md){return( md\`${"same start ".repeat(8)}${n}\` )});
+  main.variable(observer()).define(["md"], function(md){return( md\`${"same start ".repeat(8)}end\` )});
+  return main;
+}`).trimEnd()}\n${file("@a/m/f.txt", f)}`;
+  const u = lope("diff", `${nb("c.html", two("1", "one"))}:@a/m`, nb("d.html", two("2", "two"))).stdout;
+  assert.match(u, /changed \(1\): \(unnamed\)/); assert.match(u, /files \(1\): f\.txt/);
+}));
+test("outdated, update, publish, diff: a missing argument is exit 2", () => {
+  for (const a of [["outdated", NB], ["update", NB], ["publish", `${NB}:@tomlarkworthy/exporter-3`], ["diff", NB]]) assert.equal(lope(...a).status, 2, a.join(" "));
 });

@@ -24,6 +24,10 @@ lope ls notebooks/ --spec                                   # one spec per noteb
 lope unbundle quick_start.html qs/                          # a directory of files (qs/ must be new or empty)
 lope bundle qs/ -o qs.html                                  # and back
 bunx --bun @lopecode/cli test quick_start.html              # run its test_* cells (needs Bun)
+lope diff a.html:@user/mod b.html                           # the cells that differ between two copies of a module
+lope outdated nb.html --from modules                        # its modules that are behind a directory of modules
+lope update nb.html --from modules                          # take the newer ones
+lope publish nb.html:@user/mod --to modules --base <hash>   # put a module into that directory
 lope help [command]                                         # also: lope version
 ```
 
@@ -32,6 +36,40 @@ lope help [command]                                         # also: lope version
 Given a directory, it prints an array with one per `.html` under it that has a module, sorted by
 path. Data goes to stdout; progress and errors go to stderr. Exit codes: 0 ok, 1 the
 command failed, 2 the command line was wrong (the command's usage is printed), 3 a test failed.
+
+## Modules that several notebooks share
+
+Each notebook carries its own copy of every module it uses. A directory of modules holds the latest of each,
+and tells an old copy from a changed one:
+
+```sh
+lope publish a.html:@me/plot --to modules     # modules/@me/plot.js, plot.json and plot/<its files>
+lope outdated b.html --from modules
+```
+```
+old      @me/plot   code
+changed  @me/table  code, theme.css
+12 modules also in modules: 10 current, 2 not
+```
+
+- **`old`** is a version the directory had before. `plot.json` keeps the hash of each one. `lope update b.html --from modules`
+  replaces all the old modules together and adds what they import that `b.html` lacks.
+- **`changed`** is a version the directory never had. `update` leaves it until you name it, and then its changes are lost:
+  `lope update b.html @me/table --from modules`. To keep them for all, `lope publish b.html:@me/table --to modules --base <hash>`.
+- **`--base`** is the hash of the version you changed (`lope ls b.html --spec` before the change). When somebody has published another
+  one since, `publish` writes nothing and says so: `lope diff b.html:@me/table modules` names the cells, imports and files that differ,
+  and after you bring them in, the base is the latest. It covers the code, not the files.
+- `publish` also refuses an earlier version of the code or of a file (`--revert` makes it the latest again; `lope update b.html @me/table --files --from modules` takes the newer files and keeps the code) and a copy without a file
+  that the latest has (`--drop <file>` takes it out).
+- **Drafts:** `"draft": ["@me/table"]` in `b.json` beside `b.html` says that this copy is meant to be different. `outdated` does not list
+  it, and `update` leaves it until you name it.
+- `update` writes nothing when a new version imports a module that neither side has. Put that module into the directory, or name the modules to take.
+- `update` writes only the blocks of those modules. The order of the others, the page and its prerendered snapshot stay.
+- A file listed in `"state"` in `plot.json` holds settings of the notebook it is in, and is never compared or replaced.
+- `--from` also takes a notebook. It keeps no earlier versions, so a difference is only `differs`, and `update` needs names.
+- `ls` and `cat` read the directory too: `lope cat modules:@me/plot#chart`.
+
+`outdated` exits 3 when it lists a module. This repository's own directory is [`modules/`](../modules/README.md).
 
 ## Running a notebook's tests
 
@@ -278,5 +316,5 @@ What `bundle` takes from the directory:
   original: 1,179 lines (run by the first fresh-context reviewer, 2026-12-10).
 - **QuickJS** is not set up here; `tools/lope-cli/` in lopecode-dev has it for the prototype.
 - **`test --on browser`**, the same selection in Chromium, and `test` under Node.
-- **The rest of the plan** (`new`, `add`, `meta`, `open`, `publish`, the registry, completion) is not
+- **The rest of the plan** (`new`, `add`, `meta`, `open`, `publish` to a server, the registry, completion) is not
   built.

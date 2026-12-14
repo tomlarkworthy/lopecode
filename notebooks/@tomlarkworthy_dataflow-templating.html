@@ -5592,6 +5592,14 @@ function makeBridge(originModule, name, uid) {
   let state = { v: -1, s: "pending" };
   let seq = 0;
 
+  // `dynamic ` prefix so the five existing corpus guards that test for it already exclude these.
+  const holderName = `dynamic bridge ${sanitize(name)} ${uid}`;
+  const pass = (x) => x;
+  // The holder is ours while it keeps our name and definition. A delete by another hand (variable.delete()
+  // redefines it as an unnamed noop, and the runtime still calls its observer with undefined) or a redefine
+  // makes it dead: it emits nothing more, so followers keep their last value.
+  const alive = () => holder._name === holderName && holder._definition === pass;
+
   const emit = (next) => {
     state = next;
     for (const w of waiters) w();
@@ -5602,14 +5610,13 @@ function makeBridge(originModule, name, uid) {
     .variable({
       pending() {},
       fulfilled(value) {
-        emit({ v: seq++, s: "ok", value });
+        if (alive()) emit({ v: seq++, s: "ok", value });
       },
       rejected(error) {
-        emit({ v: seq++, s: "err", error });
+        if (alive()) emit({ v: seq++, s: "err", error });
       }
     })
-    // `dynamic ` prefix so the five existing corpus guards that test for it already exclude these.
-    .define(`dynamic bridge ${sanitize(name)} ${uid}`, [name], (x) => x);
+    .define(holderName, [name], pass);
 
   const changed = () => new Promise((r) => waiters.add(r));
 
@@ -5629,9 +5636,11 @@ function makeBridge(originModule, name, uid) {
     name,
     follow,
     refs: 0,
+    alive,
     variable: holder,
     destroy() {
-      holder.delete();
+      // A holder another hand redefined is theirs now: leave it.
+      if (alive()) holder.delete();
       waiters.clear();
     }
   };
@@ -5655,7 +5664,8 @@ function instantiateDataflowFactory(Runtime, options = {}) {
     let byName = bridges.get(originModule);
     if (!byName) bridges.set(originModule, (byName = new Map()));
     let bridge = byName.get(name);
-    if (!bridge) byName.set(name, (bridge = makeBridge(originModule, name, nextUid())));
+    // A bridge whose holder is gone is left to the instances that hold it; a new one reads the origin again.
+    if (!bridge || !bridge.alive()) byName.set(name, (bridge = makeBridge(originModule, name, nextUid())));
     bridge.refs++;
     return bridge;
   }
@@ -5663,7 +5673,7 @@ function instantiateDataflowFactory(Runtime, options = {}) {
   function release(originModule, bridge) {
     if (--bridge.refs > 0) return;
     const byName = bridges.get(originModule);
-    if (byName) byName.delete(bridge.name);
+    if (byName && byName.get(bridge.name) === bridge) byName.delete(bridge.name);
     bridge.destroy();
   }
 

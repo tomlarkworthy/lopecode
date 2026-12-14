@@ -5,13 +5,13 @@ name: atproto publish
 on:
   push:
     branches: [main]
-    paths: ['notebooks/**', 'lexicons/**']
+    paths: ['notebooks/**', 'lexicons/**', 'modules/**']
   # Manual republish: a merge whose push event never fired (ledger, #211,
   # 2026-08-29) or one that tripped the 300-file compare cap.
   workflow_dispatch:
     inputs:
       notebooks:
-        description: 'Space-separated paths to publish, e.g. notebooks/ledger.html or lexicons/com.lopecode.module.json'
+        description: 'Space-separated paths to publish, e.g. notebooks/ledger.html, lexicons/com.lopecode.module.json or modules/@tomlarkworthy/view.js; modules is every module'
         required: true
         type: string
       allow_new:
@@ -99,6 +99,20 @@ jobs:
             --repo-root . \
             --publisher notebooks/atproto.html \
             ${{ (github.event_name == 'workflow_dispatch' && inputs.allow_new) && '--allow-new' || '' }}
+
+      # A changed module of modules/ becomes a new com.lopecode.module record, unless the newest record there is a version that
+      # modules/ does not know.
+      - name: Publish modules
+        if: ${{ !cancelled() && env.SKIP != '1' }}
+        env:
+          ATPROTO_IDENTIFIER: ${{ secrets.ATPROTO_IDENTIFIER }}
+          ATPROTO_APP_PASSWORD: ${{ secrets.ATPROTO_APP_PASSWORD }}
+        run: |
+          bun _tools/tools/atproto-publish-modules.ts \
+            --changed changed.txt \
+            --modules modules \
+            --did did:plc:j7nm3lrd5h7fm3sfhcv3lhfv \
+            --publisher notebooks/atproto.html
 
       # A lexicons/<nsid>.json is a com.atproto.lexicon.schema record of rkey <nsid>,
       # in the repo that _lexicon.<authority> names; the app password must be that repo's.

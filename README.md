@@ -2,7 +2,7 @@
 
 <img width="1728" height="996" alt="image" src="https://github.com/user-attachments/assets/af894333-4d1a-4c38-a95f-f31fbb378a84" />
 
-Lopecode is a web-based modable programming environment where a small microkernel core defines minimal features to enable live coding applications to be built.
+Lopecode is a web-based moldable programming environment where a small microkernel core defines minimal features to enable live coding applications to be built.
 
 The kernel has no UI and defines programming mechanisms for
 1. reactive dataflow programming model

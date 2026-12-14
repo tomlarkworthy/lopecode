@@ -5715,7 +5715,7 @@ Each \`files[]\` entry:
 3. Compute CID v1 (raw codec, sha-256) per block client-side.
 4. Diff against the per-DID set of CIDs cached in \`localStorage\`; the dialog renders \`NEW\` vs \`CACHED\` for each block before you click Publish.
 5. On Publish: resolve the poster to a \`com.lopecode.media\` record, write title/description/\`og:image\`/\`og:video\` into the head, and read the head back. Everything below uses what was read.
-6. \`uploadBlob\` only the new blocks. The bundle and its version snapshot are written in one \`applyWrites\`, so a snapshot can never be missing for a record that was overwritten. The CID cache in \`localStorage\` is **only persisted after that write succeeds** — otherwise an orphaned blob (uploaded, never referenced, then GC'd by the PDS) would leave the cache claiming success forever.
+6. \`uploadBlob\` only the new blocks. The bundle and its version snapshot are written in one \`applyWrites\`, so a snapshot can never be missing for a record that was overwritten. The write is conditional (\`swapCommit\`): when the live bundle is no longer the one this publish read, it stops with \`BundleMoved\` and writes neither the bundle nor its snapshot. The poster, the \`site.standard.*\` records and a shared post were written before it and stay. The CID cache in \`localStorage\` is **only persisted after that write succeeds** — otherwise an orphaned blob (uploaded, never referenced, then GC'd by the PDS) would leave the cache claiming success forever.
 7. If the write returns \`BlobNotFound\` (cache thought a blob existed but the PDS had GC'd it), \`at-write\` clears the cache for this publish, re-uploads every block, and retries once.
 8. Fire-and-forget \`POST https://contrail.lopecode.com/xrpc/com.lopecode.notifyOfUpdate\` so the contrail indexer picks up the new bundle without waiting for the next jetstream poll.
 
@@ -6470,6 +6470,9 @@ const _oivp5h = function _publishBundleVersion(URLSearchParams,utils)
         //
         // If `prior` is null/undefined the helper does a plain putRecord
         // (first publish — nothing to snapshot).
+        //
+        // Both writes are conditional: the live bundle must still be `prior`
+        // (or still not exist), else this throws `BundleMoved` and writes neither.
         if (!session || typeof xrpc !== 'function') {
             throw new Error('publishBundleVersion requires { session, xrpc }');
         }
@@ -6488,11 +6491,14 @@ const _oivp5h = function _publishBundleVersion(URLSearchParams,utils)
                     repo: session.did,
                     collection: 'com.lopecode.bundle',
                     rkey,
-                    record: newRecord
+                    record: newRecord,
+                    swapRecord: null // it must not exist yet
                 })
             });
-            if (!r.ok)
-                throw new Error(`putRecord com.lopecode.bundle ${ r.status }: ${ await r.text() }`);
+            if (!r.ok) {
+                const text = await r.text();
+                throw new Error(/InvalidSwap/.test(text) ? `BundleMoved: com.lopecode.bundle/${ rkey } exists already; it was not found when this publish looked` : `putRecord com.lopecode.bundle ${ r.status }: ${ text }`);
+            }
             const out = await r.json();
             return {
                 ...out,
@@ -6551,33 +6557,51 @@ const _oivp5h = function _publishBundleVersion(URLSearchParams,utils)
         }
         // applyWrites is atomic — either both ops succeed or neither, so
         // we can never produce an orphan snapshot or an un-snapshotted
-        // overwrite. atproto's applyWrites doesn't support per-op
-        // swapRecord; the race window between the caller's getRecord and
-        // this write is tiny (sub-second within one click handler) and a
-        // missed concurrent snapshot is recoverable from later writes.
-        const r = await xrpc(session, 'com.atproto.repo.applyWrites', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-                repo: session.did,
-                writes: [
-                    {
-                        '$type': 'com.atproto.repo.applyWrites#create',
-                        collection: 'com.lopecode.bundle.version',
-                        rkey: snapshotRkey,
-                        value: snapshotValue
-                    },
-                    {
-                        '$type': 'com.atproto.repo.applyWrites#update',
-                        collection: 'com.lopecode.bundle',
-                        rkey,
-                        value: newRecord
-                    }
-                ]
-            })
-        });
-        if (!r.ok)
-            throw new Error(`applyWrites com.lopecode.bundle.version+bundle ${ r.status }: ${ await r.text() }`);
+        // overwrite. It has no per-op swapRecord, only swapCommit, which covers
+        // the whole repo: read the commit, then the bundle, and write only if
+        // the repo is still at that commit. An InvalidSwap is any other write
+        // to the repo, so look again; only a moved bundle is a conflict.
+        const read = async path => {
+            const g = await xrpc(session, path, { method: 'GET' });
+            if (!g.ok)
+                throw new Error(`${ path.split('?')[0] } ${ g.status }: ${ await g.text() }`);
+            return g.json();
+        };
+        const did = encodeURIComponent(session.did);
+        let r;
+        for (let attempt = 1;; attempt++) {
+            const {cid: swapCommit} = await read(`com.atproto.sync.getLatestCommit?did=${ did }`);
+            const live = await read(`com.atproto.repo.getRecord?repo=${ did }&collection=com.lopecode.bundle&rkey=${ encodeURIComponent(rkey) }`);
+            if (live.cid !== prior.cid)
+                throw new Error(`BundleMoved: com.lopecode.bundle/${ rkey } is ${ live.cid }, not ${ prior.cid }; somebody published it since it was read`);
+            r = await xrpc(session, 'com.atproto.repo.applyWrites', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                    repo: session.did,
+                    swapCommit,
+                    writes: [
+                        {
+                            '$type': 'com.atproto.repo.applyWrites#create',
+                            collection: 'com.lopecode.bundle.version',
+                            rkey: snapshotRkey,
+                            value: snapshotValue
+                        },
+                        {
+                            '$type': 'com.atproto.repo.applyWrites#update',
+                            collection: 'com.lopecode.bundle',
+                            rkey,
+                            value: newRecord
+                        }
+                    ]
+                })
+            });
+            if (r.ok)
+                break;
+            const text = await r.text();
+            if (attempt >= 5 || !/InvalidSwap/.test(text))
+                throw new Error(`applyWrites com.lopecode.bundle.version+bundle ${ r.status }: ${ text }`);
+        }
         const out = await r.json();
         // applyWrites returns results[] in the same order as writes[]; the
         // create result carries the snapshot CID, the update result carries
@@ -6594,6 +6618,39 @@ const _oivp5h = function _publishBundleVersion(URLSearchParams,utils)
             previousVersion
         };
     };
+};
+const _atwswp0 = function _movingRepo(publishBundleVersion){return(
+async between => {
+    // a repo of one bundle; between(n, repo) runs before the n-th applyWrites, as another writer would
+    const repo = { commit: 'c1', bundle: 'b1', tries: 0, written: null };
+    const xrpc = async (_, path, {body}) => {
+        const name = path.split('?')[0].split('.').pop(), json = (o, status = 200) => new Response(JSON.stringify(o), { status });
+        if (name === 'getLatestCommit') return json({ cid: repo.commit });
+        if (name === 'getRecord') return json({ cid: repo.bundle, value: {} });
+        if (name === 'listRecords') return json({ records: [] });
+        between(++repo.tries, repo);
+        const sent = JSON.parse(body);
+        if (sent.swapCommit !== repo.commit) return json({ error: 'InvalidSwap' }, 400);
+        repo.written = sent.writes[1].value;
+        return json({ results: [{ cid: 'v1' }, { cid: 'b2' }] });
+    };
+    const done = await publishBundleVersion({ session: { did: 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa' }, xrpc, rkey: 'tiny', newRecord: { title: 'new' }, prior: { cid: 'b1', value: { title: 'old' } } }).catch(e => e);
+    return { repo, done };
+}
+)};
+const _atwswp1 = async function _test_publishBundleVersion_retries_over_an_unrelated_write(movingRepo)
+{
+    const {repo, done} = await movingRepo((n, repo) => { if (n === 1) repo.commit = 'c2'; });
+    if (repo.tries !== 2 || repo.written?.title !== 'new' || done.cid !== 'b2')
+        throw new Error(JSON.stringify({ repo, done: String(done) }));
+    return 'ok';
+};
+const _atwswp2 = async function _test_publishBundleVersion_stops_when_the_bundle_moved(movingRepo)
+{
+    const {repo, done} = await movingRepo((n, repo) => { repo.commit = 'c2'; repo.bundle = 'bX'; });
+    if (repo.written || !/^BundleMoved/.test(done.message))
+        throw new Error(JSON.stringify({ repo, done: String(done) }));
+    return 'ok';
 };
 const _1d3t3j = function _listBundleVersions(URLSearchParams)
 {
@@ -7192,6 +7249,9 @@ export default function define(runtime, observer) {
   $def("_a509v3", "publishToStdSite", [], _a509v3);  
   $def("_5b8msq", "utils", ["safeStorage"], _5b8msq);  
   $def("_oivp5h", "publishBundleVersion", ["URLSearchParams","utils"], _oivp5h);  
+  $def("_atwswp0", "movingRepo", ["publishBundleVersion"], _atwswp0);  
+  $def("_atwswp1", "test_publishBundleVersion_retries_over_an_unrelated_write", ["movingRepo"], _atwswp1);  
+  $def("_atwswp2", "test_publishBundleVersion_stops_when_the_bundle_moved", ["movingRepo"], _atwswp2);  
   $def("_1d3t3j", "listBundleVersions", ["URLSearchParams"], _1d3t3j);  
   $def("_1ajlyxt", "extractFiles", ["DOMParser","decodeBase64","textBytes","utils"], _1ajlyxt);
   $def("_xtcard2", "extractCard", ["DOMParser","headMeta"], _xtcard2);

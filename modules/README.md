@@ -52,6 +52,9 @@ adds the version it replaces to `versions`, and refuses when `--base` is not the
 Commit the notebook and `modules/` together. Do not edit the files here by hand: `node scripts/check-modules.mjs --library` fails
 when a `.js` is not the version its `.json` names.
 
+A push to `main` also publishes each changed module on atproto, as a new `com.lopecode.module` record that names the one before. When the
+newest record there is a version that `versions` does not list, somebody published it from elsewhere, and the job stops for that module.
+
 ## Drafts
 
 A notebook that tries a different version of a shared module lists it in its sibling `.json`:

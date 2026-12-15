@@ -10122,8 +10122,7 @@ PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiIHN0YW5kYWxvbmU9Im5vIj8+CjxzdmcK
 <script id="@tomlarkworthy/dataflow-templating" 
   type="text/plain"
   data-mime="application/javascript"
->
-const _vnsmd3 = function _1(md){return(
+>const _vnsmd3 = function _1(md){return(
 md`# Dataflow Templating
 
 ## The missing generative abstraction for dataflow programming.
@@ -10606,6 +10605,14 @@ function makeBridge(originModule, name, uid) {
   let state = { v: -1, s: "pending" };
   let seq = 0;
 
+  // `dynamic ` prefix so the five existing corpus guards that test for it already exclude these.
+  const holderName = `dynamic bridge ${sanitize(name)} ${uid}`;
+  const pass = (x) => x;
+  // The holder is ours while it keeps our name and definition. A delete by another hand (variable.delete()
+  // redefines it as an unnamed noop, and the runtime still calls its observer with undefined) or a redefine
+  // makes it dead: it emits nothing more, so followers keep their last value.
+  const alive = () => holder._name === holderName && holder._definition === pass;
+
   const emit = (next) => {
     state = next;
     for (const w of waiters) w();
@@ -10616,14 +10623,13 @@ function makeBridge(originModule, name, uid) {
     .variable({
       pending() {},
       fulfilled(value) {
-        emit({ v: seq++, s: "ok", value });
+        if (alive()) emit({ v: seq++, s: "ok", value });
       },
       rejected(error) {
-        emit({ v: seq++, s: "err", error });
+        if (alive()) emit({ v: seq++, s: "err", error });
       }
     })
-    // `dynamic ` prefix so the five existing corpus guards that test for it already exclude these.
-    .define(`dynamic bridge ${sanitize(name)} ${uid}`, [name], (x) => x);
+    .define(holderName, [name], pass);
 
   const changed = () => new Promise((r) => waiters.add(r));
 
@@ -10643,9 +10649,11 @@ function makeBridge(originModule, name, uid) {
     name,
     follow,
     refs: 0,
+    alive,
     variable: holder,
     destroy() {
-      holder.delete();
+      // A holder another hand redefined is theirs now: leave it.
+      if (alive()) holder.delete();
       waiters.clear();
     }
   };
@@ -10669,7 +10677,8 @@ function instantiateDataflowFactory(Runtime, options = {}) {
     let byName = bridges.get(originModule);
     if (!byName) bridges.set(originModule, (byName = new Map()));
     let bridge = byName.get(name);
-    if (!bridge) byName.set(name, (bridge = makeBridge(originModule, name, nextUid())));
+    // A bridge whose holder is gone is left to the instances that hold it; a new one reads the origin again.
+    if (!bridge || !bridge.alive()) byName.set(name, (bridge = makeBridge(originModule, name, nextUid())));
     bridge.refs++;
     return bridge;
   }
@@ -10677,7 +10686,7 @@ function instantiateDataflowFactory(Runtime, options = {}) {
   function release(originModule, bridge) {
     if (--bridge.refs > 0) return;
     const byName = bridges.get(originModule);
-    if (byName) byName.delete(bridge.name);
+    if (byName && byName.get(bridge.name) === bridge) byName.delete(bridge.name);
     bridge.destroy();
   }
 
@@ -20922,8 +20931,7 @@ H4sICAoRDGgAA2lzb21vcnBoaWMtZ2l0LWh0dHBAMS4wLjAtYmV0YS4zNi5qcwDFV0tvGzcQvutXTC/x
 <script id="@tomlarkworthy/isomorphic-git-1-30-1" 
   type="text/plain"
   data-mime="application/javascript"
->
-const _s7e7uu = function _1(md){return(
+>const _s7e7uu = function _1(md){return(
 md`# Isomorphic-git@1.30.1
 
 ~~~js
@@ -20973,7 +20981,6 @@ await build({
   outfile: 'isomorphic-git@1.30.1.bundle.js',
   plugins: [http()],          // pulls the remote module tree and inlines it
 });
-
 
 node build.js
 gzip -9 isomorphic-git@1.30.1.bundle.js
@@ -21124,8 +21131,7 @@ H4sICPgODGgCA2xpZ2h0bmluZy1mc0A0LjYuMC5qcwCtPGtz2ziSn3d/hcyacsgVzEh+xSMZVmUmmbrU
 <script id="@tomlarkworthy/lightning-fs-4-6-0" 
   type="text/plain"
   data-mime="application/javascript"
->
-const _1fc4llj = function _1(md){return(
+>const _1fc4llj = function _1(md){return(
 md`# lightning-fs@4.6.0
 
 \`\`\`js
@@ -21152,7 +21158,6 @@ md`
 npm install @isomorphic-git/lightning-fs@4.6.0
 esbuild --minify --format=esm --bundle node_modules/@isomorphic-git/lightning-fs/dist/lightning-fs.min.js > lightning-fs@4.6.0.js
 gzip -9 lightning-fs@4.6.0.js
-
 
 \`\`\``
 )};
@@ -32964,8 +32969,7 @@ export default function define(runtime, observer) {
 <script id="@tomlarkworthy/stream-operators" 
   type="text/plain"
   data-mime="application/javascript"
->
-const _15nmfm2 = function _1(md){return(
+>const _15nmfm2 = function _1(md){return(
 md`# RxJS inspired stream operators for *views*
 
 
@@ -33266,9 +33270,7 @@ const _px7gfx = function _interval(Inputs,Event){return(
 function interval({period = 0, invalidation}) {
   const result = Inputs.input();
   let count = 0;
-  debugger;
   const onTick = () => {
-    debugger;
     result.value = count++;
     result.dispatchEvent(new Event('input'));
   };
@@ -33936,11 +33938,10 @@ export default function define(runtime, observer) {
   return main;
 }</script>
 
-<script id="@tomlarkworthy/themes"
+<script id="@tomlarkworthy/themes" 
   type="text/plain"
   data-mime="application/javascript"
->
-const _1yy5rbo = function _1(md){return(
+>const _1yy5rbo = function _1(md){return(
 md`# Themes
 
 This module provides theming for lopecode notebooks. It sources CSS from [Observable's notebook-kit](https://github.com/observablehq/notebook-kit) themes, which define CSS custom properties for colors, fonts, and syntax highlighting.
@@ -34403,6 +34404,103 @@ const _16bhmn1 = function _extra_css()
 const _rijq1n = function _current_theme(themes){return(
 [...themes.values()].find(assets => assets.every(url => document.getElementById(url)))
 )};
+const _2nsk6r = function _inject(theme_properties,html,htl,theme_name){return(
+(() => {
+  const props = theme_properties;
+  const get = (k) => props[k] || "";
+  const groups = {
+    Background: [
+      "--theme-background",
+      "--theme-background-a",
+      "--theme-background-b",
+      "--theme-background-raised"
+    ],
+    Foreground: [
+      "--theme-foreground",
+      "--theme-foreground-muted",
+      "--theme-foreground-faint",
+      "--theme-foreground-fainter",
+      "--theme-foreground-faintest",
+      "--theme-foreground-focus",
+      "--theme-foreground-error"
+    ],
+    Syntax: [
+      "--syntax-keyword",
+      "--syntax-string",
+      "--syntax-comment",
+      "--syntax-literal",
+      "--syntax-atom",
+      "--syntax-variable",
+      "--syntax-definition"
+    ]
+  };
+  const fonts = [
+    ["--serif", "Serif"],
+    ["--sans-serif", "Sans-serif"],
+    ["--monospace", "Monospace"]
+  ].filter(([k]) => props[k]);
+  const swatch = (key) => {
+    const value = get(key);
+    if (!value) return "";
+    return html`<div style="display:flex;align-items:center;gap:8px;padding:4px 6px;border-radius:4px;font:12px/1.4 var(--monospace, ui-monospace, monospace)">
+            <span style="width:28px;height:28px;border-radius:4px;border:1px solid var(--theme-foreground-faintest);background:var(${key});flex:none"></span>
+            <div style="display:flex;flex-direction:column;min-width:0;flex:1">
+                <code style="color:var(--theme-foreground)">${key}</code>
+                <span style="color:var(--theme-foreground-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${value}</span>
+            </div>
+        </div>`;
+  };
+  const fontSample = ([key, label]) => {
+    const family = get(key);
+    const isMono = /mono/i.test(label) || /mono/i.test(key);
+    return html`<div style="padding:10px 12px;border:1px solid var(--theme-foreground-faintest);border-radius:6px;background:var(--theme-background-a, var(--theme-background))">
+            <div style="font:11px/1.2 var(--sans-serif, ui-sans-serif, system-ui);color:var(--theme-foreground-muted);margin-bottom:6px;letter-spacing:0.04em;text-transform:uppercase">${label}</div>
+            <div style="font-family:${family};font-size:${
+      isMono ? "14px" : "22px"
+    };line-height:1.3;color:var(--theme-foreground)">
+                ${
+                  isMono
+                    ? html`<code>const greeting = "Hello, world";</code>`
+                    : "The quick brown fox jumps over the lazy dog"
+                }
+            </div>
+            <div style="font:11px/1.4 var(--monospace, ui-monospace, monospace);color:var(--theme-foreground-faint);margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${family}</div>
+        </div>`;
+  };
+  const codeSample = html`<pre style="margin:0;padding:12px;border-radius:6px;background:var(--theme-background-a, var(--theme-background));border:1px solid var(--theme-foreground-faintest);font:13px/1.5 var(--monospace, ui-monospace, monospace);color:var(--theme-foreground);overflow-x:auto"><span style="color:var(--syntax-comment)">// fibonacci</span>
+<span style="color:var(--syntax-keyword)">function</span> <span style="color:var(--syntax-definition)">fib</span>(<span style="color:var(--syntax-variable)">n</span>) {
+  <span style="color:var(--syntax-keyword)">if</span> (n &lt; <span style="color:var(--syntax-literal)">2</span>) <span style="color:var(--syntax-keyword)">return</span> n;
+  <span style="color:var(--syntax-keyword)">return</span> <span style="color:var(--syntax-string)">\`fib(\${n})\`</span>;
+}
+<span style="color:var(--syntax-keyword)">const</span> result = fib(<span style="color:var(--syntax-literal)">10</span>);
+<span style="color:var(--syntax-keyword)">return</span> <span style="color:var(--syntax-atom)">null</span>;</pre>`;
+  return htl.html`<div style="background:var(--theme-background);color:var(--theme-foreground);padding:16px;border-radius:8px;font-family:var(--serif, var(--sans-serif, ui-sans-serif, system-ui))">
+        <div style="display:flex;align-items:baseline;gap:12px;margin-bottom:14px">
+            <h3 style="margin:0;font-family:var(--serif, var(--sans-serif, ui-sans-serif));color:var(--theme-foreground)">${theme_name}</h3>
+            <span style="font:12px/1 var(--monospace, ui-monospace, monospace);color:var(--theme-foreground-muted)">theme preview</span>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;margin-bottom:18px">
+            ${fonts.map(fontSample)}
+        </div>
+
+        <h4 style="margin:18px 0 8px;font:13px/1 var(--sans-serif, ui-sans-serif, system-ui);letter-spacing:0.04em;text-transform:uppercase;color:var(--theme-foreground-muted)">Syntax</h4>
+        ${codeSample}
+
+        <h4 style="margin:18px 0 8px;font:13px/1 var(--sans-serif, ui-sans-serif, system-ui);letter-spacing:0.04em;text-transform:uppercase;color:var(--theme-foreground-muted)">Colors</h4>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:18px">
+            ${Object.entries(groups).map(
+              ([title, keys]) => html`<div>
+                <div style="font:11px/1.2 var(--sans-serif, ui-sans-serif, system-ui);color:var(--theme-foreground-muted);margin-bottom:6px;letter-spacing:0.04em;text-transform:uppercase">${title}</div>
+                <div style="display:flex;flex-direction:column;gap:2px">
+                    ${keys.map(swatch)}
+                </div>
+            </div>`
+            )}
+        </div>
+    </div>`;
+})()
+)};
 
 export default function define(runtime, observer) {
   const main = runtime.module();
@@ -34425,10 +34523,9 @@ export default function define(runtime, observer) {
   $def("_yqy56c", "css", ["theme_assets","extra_css"], _yqy56c);  
   $def("_16bhmn1", "extra_css", [], _16bhmn1);  
   $def("_rijq1n", "current_theme", ["themes"], _rijq1n);
+  $def("_2nsk6r", "inject", ["theme_properties","html","htl","theme_name"], _2nsk6r);  
   return main;
-}
-
-</script>
+}</script>
 
 <script id="@tomlarkworthy/view" 
   type="text/plain"
@@ -37843,8 +37940,7 @@ export default function define(runtime, observer) {
 <script id="@tomlarkworthy/lopepage-2" 
   type="text/plain"
   data-mime="application/javascript"
->
-const _1pg70e1 = function _lp2_doc_overview(md){return(
+>const _1pg70e1 = function _lp2_doc_overview(md){return(
 md`# Lopepage-2: Multi-notebook layout
 
 A layout engine for lopecode notebooks. It tiles modules into resizable splits and tabbed stacks, serialises the layout to the URL hash, and preserves scroll position across layout changes. It owns its DOM directly.
@@ -38003,6 +38099,8 @@ md`### Immortal panes
 
 \`lp2_paneRegistry\` is a \`Map\` from module name to a single scroll \`<div>\` that hosts that module's [\`visualizer\`](https://observablehq.com/@tomlarkworthy/visualizer) render. \`lp2_getPane\` builds the pane on first request and returns the cached element thereafter. \`lp2_moduleByName\` resolves a module name to its runtime module via \`currentModules\` from [\`modules\`](https://observablehq.com/@tomlarkworthy/modules), an async generator that yields a cumulative module map as modules resolve.
 
+A file can also hold a module that nothing boots: it is not in the boot list and no booted module imports it. Opening a tab on one boots it from the source in the file (\`lp2_bootDormant\`) and adds it to the boot list, so a save keeps it. A name with no module in the file shows "no module … in this file".
+
 Invariants:
 
 - One pane element per module name, for the lifetime of the page.
@@ -38015,7 +38113,48 @@ name => lp2_watchedModules && lp2_watchedModules.get ? lp2_watchedModules.get(na
 const _j3eb9x = function _lp2_paneRegistry(){return(
 new Map()
 )};
-const _193se86 = function _lp2_getPane(lp2_scrollToCell,lp2_paneRegistry,lp2_moduleByName,visualizer,runtime,lp2_installAnchor){return(
+const _bdlp2f0 = function _lp2_fileModules(){return(
+// The modules whose source is in this file, booted or not. data-mime tells a module from text and
+// data attachments, and the id's shape tells it from a .js attachment ('@user/module/lib.js').
+() => [...document.querySelectorAll('script[data-mime="application/javascript"]')].map(s => s.id).filter(id => /^@[^/@]+\/[^/@]+$/.test(id))
+)};
+const _bdlp2m0 = function _lp2_bootDormant(runtime,lp2_fileModules,importShim)
+{
+  // A file can hold a module that nothing boots: not in bootconf's mains, not imported. modules()
+  // cannot see it, so its pane would wait for ever. The source is in the page; boot it on demand.
+  const booting = new Map();
+  // Promise<boolean>: booting it. null: no such module here. undefined: already on its way.
+  return moduleName => {
+    const conf = document.getElementById('bootconf.json');
+    if (!conf)
+      return undefined; // observablehq.com: no file to look in
+    if (booting.has(moduleName))
+      return booting.get(moduleName);
+    if (runtime.mains?.has(moduleName) || JSON.parse(conf.textContent).mains?.includes(moduleName))
+      return undefined;
+    for (const v of runtime._variables)
+      if (v._name === 'module ' + moduleName)
+        return undefined;
+    if (!lp2_fileModules().includes(moduleName))
+      return null;
+    const boot = importShim(`/${ moduleName }.js?v=4`).then(m => {
+      if (typeof m.default !== 'function')
+        throw new Error('not a notebook module');
+      const mod = runtime.module(m.default);
+      // a main is what modules() names and what a save keeps; the bootloader runs without being one
+      if (mod !== runtime.bootloader)
+        runtime.mains.set(moduleName, mod);
+      booting.delete(moduleName);
+      return true;
+    }).catch(e => {
+      console.warn('lopepage-2: could not load', moduleName, e);
+      return false;
+    });
+    booting.set(moduleName, boot);
+    return boot;
+  };
+};
+const _193se86 = function _lp2_getPane(lp2_scrollToCell,lp2_paneRegistry,lp2_moduleByName,lp2_bootDormant,visualizer,runtime,lp2_installAnchor){return(
 (moduleName, deepLinkCell) => {
     const applyDeepLink = entry => {
       if (deepLinkCell && !entry.transient && entry.deepLink !== deepLinkCell) {
@@ -38042,7 +38181,12 @@ const _193se86 = function _lp2_getPane(lp2_scrollToCell,lp2_paneRegistry,lp2_mod
       // Module not in the (incrementally-populated) map yet. Return a transient placeholder
       // WITHOUT caching, so a later render retries once the module resolves. Caching here would
       // freeze the pane on "not found" forever (panes are immortal).
-      el.textContent = 'loading ' + moduleName + '\u2026';
+      const dormant = lp2_bootDormant(moduleName);
+      el.textContent = dormant === null ? 'no module ' + moduleName + ' in this file' : 'loading ' + moduleName + '\u2026';
+      dormant?.then(ok => {
+        if (!ok)
+          el.textContent = 'could not load ' + moduleName;
+      });
       el.style.cssText += ';display:flex;align-items:center;justify-content:center;color:var(--theme-foreground-faint);font:12px var(--monospace,monospace)';
       return {
         el,
@@ -39075,6 +39219,9 @@ const _16ptruj = function _lp2_watchModules(lp2Model,currentModules,$0,Event)
   for (const [mod, info] of currentModules)
     if (info?.name)
       byName.set(info.name, info.module ?? mod);
+  // modules() names the running bootloader 'bootloader', not by its id in the file
+  if (byName.has('bootloader') && !byName.has('@tomlarkworthy/bootloader'))
+    byName.set('@tomlarkworthy/bootloader', byName.get('bootloader'));
   const next = new Map();
   for (const name of names) {
     const m = byName.get(name);
@@ -39470,16 +39617,19 @@ The \`+\` in the first tab bar opens and creates. \`lp2_add_module\` builds the 
 once; \`lp2_add_module_sync\` pushes the current module names in through a stable setter, so discovery
 finishing mid-typing does not tear down an open popover — the same arrangement as the import dialog.
 
-Typing filters the known modules under the input: exact match first, then prefix, then substring,
+Typing filters the known modules (the running ones and any other module in the file) under the input: exact match first, then prefix, then substring,
 capped at eight. A name that is not already a module is offered as a **Create** row at the end, so
 \`↵\` opens the best match and creates only when nothing matches (or when the create row is selected
 with \`↑↓\`). A bare name without a \`/\` is created under \`@user/\`. Both paths finish the same way,
 with \`navigate(linkTo({open: name}))\` — creating a module is opening one that did not exist yet.`
 )};
-const _rrog68 = function _lp2_add_module(createModule,runtime,realize,navigate,linkTo,location,invalidation)
+const _rrog68 = function _lp2_add_module(lp2_fileModules,createModule,runtime,realize,navigate,linkTo,location,invalidation)
 {
-  let names = [];
+  let running = [];
   // filled by lp2_add_module_sync
+  let names = [];
+  // running, and the ones only in the file: creating over one of those would lose its source on save
+  const known = () => names = [...new Set([...running, ...lp2_fileModules()])].sort();
   let results = [];
   let selected = 0;
   const button = document.createElement('button');
@@ -39652,6 +39802,7 @@ const _rrog68 = function _lp2_add_module(createModule,runtime,realize,navigate,l
     button.setAttribute('aria-expanded', 'true');
     input.value = '';
     resetBorder();
+    known();
     refresh();
     input.focus();
   };
@@ -39705,7 +39856,8 @@ const _rrog68 = function _lp2_add_module(createModule,runtime,realize,navigate,l
     close,
     // stable setter: discovery finishing must not rebuild an open popover
     setModules: next => {
-      names = next;
+      running = next;
+      known();
       if (popover.style.display !== 'none')
         refresh();
     }
@@ -40014,7 +40166,9 @@ export default function define(runtime, observer) {
   $def("_14hgn59", "lp2_doc_panes", ["md"], _14hgn59);  
   $def("_r14r4j", "lp2_moduleByName", ["lp2_watchedModules"], _r14r4j);  
   $def("_j3eb9x", "lp2_paneRegistry", [], _j3eb9x);  
-  $def("_193se86", "lp2_getPane", ["lp2_scrollToCell","lp2_paneRegistry","lp2_moduleByName","visualizer","runtime","lp2_installAnchor"], _193se86);  
+  $def("_bdlp2f0", "lp2_fileModules", [], _bdlp2f0);  
+  $def("_bdlp2m0", "lp2_bootDormant", ["runtime","lp2_fileModules","importShim"], _bdlp2m0);  
+  $def("_193se86", "lp2_getPane", ["lp2_scrollToCell","lp2_paneRegistry","lp2_moduleByName","lp2_bootDormant","visualizer","runtime","lp2_installAnchor"], _193se86);  
   $def("_88b5go", "lp2_doc_scroll", ["md"], _88b5go);  
   $def("_78h40x", "lp2_anchor", ["persistentId"], _78h40x);  
   $def("_d4xe91", "lp2_installAnchor", ["lp2_anchor","ResizeObserver"], _d4xe91);  
@@ -40052,10 +40206,11 @@ export default function define(runtime, observer) {
   $def("_1vx778a", "lp2_menu_defaults", ["viewof attachContextManu","lp2_registerMenuItem","disk_svg","downloadAnchor","forkAnchor","Event","invalidation"], _1vx778a);  
   $def("_1mz2n05", "lp2_menu_clear_history", ["lp2_registerMenuItem","lch_git","lch_fs","lch_config","invalidation"], _1mz2n05);  
   $def("_1add0doc", null, ["md"], _1add0doc);  
-  $def("_rrog68", "lp2_add_module", ["createModule","runtime","realize","navigate","linkTo","location","invalidation"], _rrog68);  
+  $def("_rrog68", "lp2_add_module", ["lp2_fileModules","createModule","runtime","realize","navigate","linkTo","location","invalidation"], _rrog68);  
   $def("_1add0syn", "lp2_add_module_sync", ["lp2_add_module","currentModules"], _1add0syn);  
   main.define("plugins", ["module @tomlarkworthy/plugin-registry", "@variable"], (_, v) => v.import("plugins", _));  
   main.define("runtime", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("runtime", _));  
+  main.define("importShim", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("importShim", _));  
   main.define("main", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("main", _));  
   main.define("persistentId", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("persistentId", _));  
   main.define("createModule", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("createModule", _));  
@@ -40090,8 +40245,7 @@ export default function define(runtime, observer) {
   $def("_1c4imop", "lp2_import_drop", ["lp2_page","lp2_import_host","invalidation"], _1c4imop);  
   $def("_fobdz7", "lp2_reading_mode", ["attachContextManu"], _fobdz7);
   return main;
-}
-</script>
+}</script>
 
 <script id="@tomlarkworthy/save-in-place" 
   type="text/plain"

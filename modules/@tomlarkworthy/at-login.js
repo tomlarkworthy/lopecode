@@ -18,6 +18,7 @@ Two auth paths share the same output shape:
 
 Helpers:
 
+- \`signInRefused\` — a message, or \`null\`. On a \`*.sandbox-lopecode.com\` page, which runs a notebook opened for editing, it is set: the widget shows it in place of the form, and \`startOAuth\`, \`createAppPasswordSession\` (with or without \`persist\`) and \`storage.save\` throw it. \`signInRefusedAt(hostname)\` is the same rule for any host.
 - \`xrpc(session, path, init)\` — authenticated fetch (Bearer or DPoP, picked from \`session.authType\`) with refresh-on-401.
 - \`parseHandleInput(text)\` — what the handle box runs on every keystroke. Strips \`@\`, pasted bidi marks and \`bsky.app/profile/\` URLs, lowercases (the auth server matches \`login_hint\` verbatim), and returns a message for an email address, and a one-click suggestion for \`alice@bsky\` → \`alice.bsky.social\` or a bare \`alice\`. Cases: \`test_parseHandleInput\`.
 - \`searchActors(q, signal)\` — handle autocomplete from \`public.api.bsky.app\` \`app.bsky.actor.searchActorsTypeahead\`, the host \`resolvePds\` already uses. Returns \`[]\` offline. Picking a suggestion passes its DID to \`startOAuth\`, skipping handle resolution.
@@ -37,7 +38,7 @@ loginWidget({
 })
 \`\`\``
 )};
-const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,startOAuth,parseHandleInput,searchActors,describeLoginError,createAppPasswordSession)
+const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,startOAuth,parseHandleInput,searchActors,describeLoginError,createAppPasswordSession,signInRefused)
 {
     // Compact, popover-based login surface.
     //   - signed-out rest:  32px [● sign in ▾] button → click opens popover form
@@ -54,6 +55,11 @@ const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,st
     };
     return ({label = 'sign in', title = 'sign in · atproto', submit = 'Continue with OAuth', note = 'DID, then bounces to your PDS.', signIn, password = !signIn} = {}) => {
         const root = document.createElement('div');
+        if (signInRefused) { // no form where no sign-in may be made
+            root.textContent = signInRefused;
+            root.style.cssText = 'font:12px/1.4 ui-monospace,monospace;opacity:.75;max-width:32em';
+            return root;
+        }
         root.style.cssText = 'position:relative;display:inline-block;font:14px Inter Tight,system-ui,sans-serif';
         const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
         const rest = document.createElement('button');
@@ -692,7 +698,10 @@ const _12tjl53 = function _xrpc(dpopKeyStore,storage,dpopFetch,URLSearchParams,O
 const _1kwp0ps = function _startOAuth(resolvePds,discoverAuthServer,dpopKeyStore,pkce,base64url,OAUTH,URLSearchParams,dpopFetch,signInRefused)
 {
     return async (handle, opts = {}) => {
-        if (signInRefused) throw new Error(signInRefused);
+        if (signInRefused) {
+            try { opts.popup?.close(); } catch {}
+            throw new Error(signInRefused);
+        }
         if (!handle)
             throw new Error('Handle required for OAuth login');
         // Lowercase: the auth server matches login_hint against its accounts verbatim.
@@ -1374,7 +1383,7 @@ export default function define(runtime, observer) {
   $def("_1ujqe0h", null, ["md"], _1ujqe0h);  
   $def("_sx6x0d", "loginWidgetView", ["loginWidget"], _sx6x0d);  
   $def("_5tv5gg", null, ["md"], _5tv5gg);  
-  $def("_1rwo1qo", "loginWidget", ["currentSession","storage","mutable currentSession","dpopKeyStore","startOAuth","parseHandleInput","searchActors","describeLoginError","createAppPasswordSession"], _1rwo1qo);  
+  $def("_1rwo1qo", "loginWidget", ["currentSession","storage","mutable currentSession","dpopKeyStore","startOAuth","parseHandleInput","searchActors","describeLoginError","createAppPasswordSession","signInRefused"], _1rwo1qo);  
   $def("_154siwy", "session", ["currentSession"], _154siwy);  
   $def("_y11tdh", "initial currentSession", ["storage"], _y11tdh);  
   $def("_1ct4sk5", "mutable currentSession", ["Mutable","initial currentSession"], _1ct4sk5);  

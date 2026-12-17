@@ -5491,274 +5491,6 @@ export default function define(runtime, observer) {
   return main;
 }</script><!--/-->
 
-<script id="@tomlarkworthy/at-broker" 
-  type="text/plain"
-  data-mime="application/javascript"
->
-const _atb_0 = function _anonymous(md) {return (md`# Broker
-
-A notebook opened for editing runs on a \`*.sandbox-lopecode.com\` page, which holds no sign-in. To save the session to your repository, or to publish the page, that page opens the broker on \`id.lopecode.com\`. The broker shows what would be written; nothing is written until you click **Write** there.
-
-~~~js
-import {askBroker, openBroker} from "@tomlarkworthy/at-broker"
-
-// in a click, so the browser lets the window open
-const popup = openBroker();
-await askBroker({popup, verb: "session", data: {html, title, from, changed, seen}}); // {cid, savedAt, repo}
-await askBroker({popup, verb: "bundle", data: {html, title, rkey, description}});    // {uri, cid, web}
-~~~
-
-A refusal, a failure or a closed window rejects with an error whose \`code\` is \`Refused\`, the PDS's error code (\`Conflict\` when another tab saved the session since), \`Failed\`, or \`Closed\`. The broker answers once: after a failure the page asks again with a new window.
-
-The broker answers only a page whose origin is \`https://<13 characters of a-z and 2-7>.sandbox-lopecode.com\`. It does two things, and takes no record, collection or repository from the request:
-
-| verb | what the broker writes | where |
-|---|---|---|
-| \`session\` | the session record, \`com.lopecode.session\`, rkey = the page's own label | the signed-in repository's private space |
-| \`bundle\` | the page, as at-write publishes one: \`com.lopecode.bundle\` at \`rkey\`; a \`com.lopecode.bundle.version\` of the bundle it replaces, if there is one; \`site.standard.publication/self\`, if it changed; the page's \`site.standard.document\` | the signed-in repository |
-
-The page sends HTML; the broker takes the files and their CIDs from it itself. A bundle that lopecode.com serves as its own page (\`trustedBundles\`) is not published from a session.`);};
-const _atb_1 = function _brokerOrigin() {return ("https://id.lopecode.com");};
-const _atb_2 = function _isSessionOrigin() {return ((origin) => /^https:\/\/[2-7a-z]{13}\.sandbox-lopecode\.com$/.test(String(origin)));};
-const _atb_3 = function _trustedBundles() {return ([ // pages lopecode.com serves itself, from its own repository
-  {did: "did:plc:j7nm3lrd5h7fm3sfhcv3lhfv", rkey: "lopefeed"},
-  {did: "did:plc:j7nm3lrd5h7fm3sfhcv3lhfv", rkey: "ledger"},
-  {did: "did:plc:j7nm3lrd5h7fm3sfhcv3lhfv", rkey: "broker"}
-]);};
-const _atb_4 = function _checkRequest(isSessionOrigin,trustedBundles) {return (({origin, verb, data}, signer) => { // what a request may write, before anything is read
-  const refused = (why) => ({ok: false, why});
-  if (!isSessionOrigin(origin)) return refused("This request did not come from a sandbox-lopecode.com session. Nothing was written.");
-  const label = new URL(origin).hostname.split(".")[0], page = (x) => typeof x === "string" && x.length > 0 && x.length <= 64e6;
-  if (verb === "session") {
-    if (!page(data?.html)) return refused("A session is sent as one page of HTML. Nothing was written.");
-    return {ok: true, verb, label, records: [{collection: "com.lopecode.session", rkey: label, size: data.html.length}]};
-  }
-  if (verb === "bundle") {
-    const rkey = data?.rkey;
-    if (!page(data?.html) || typeof rkey !== "string" || !/^[a-z0-9][a-z0-9-]{0,99}$/.test(rkey)) return refused("A page is published as HTML at an address of lowercase letters, digits and dashes. Nothing was written.");
-    if (signer && trustedBundles.some((t) => t.did === signer.did && t.rkey === rkey)) return refused(`${rkey} is a page lopecode.com serves itself. It is not published from a session. Nothing was written.`);
-    return {ok: true, verb, label, records: [{collection: "com.lopecode.bundle", rkey, size: data.html.length}, {collection: "com.lopecode.bundle.version", rkey: rkey + "--…"}, {collection: "site.standard.publication", rkey: "self"}, {collection: "site.standard.document", rkey: "…"}]};
-  }
-  return refused("A session may save itself or publish a page, and nothing else. Nothing was written.");
-});};
-const _atb_5 = function _anonymous(md) {return (md`## The page's half`);};
-const _atb_6 = function _openBroker() {return (() => window.open("about:blank", "lopecode-broker", "width=480,height=720,popup=1"));};
-const _atb_7 = function _askBroker(brokerOrigin,addEventListener,removeEventListener) {return (({popup, verb, data, origin = brokerOrigin}) => new Promise((ok, no) => {
-  if (!popup) return no(Object.assign(new Error("The browser blocked the window. Allow popups for this page and try again."), {code: "Blocked"}));
-  let asked = false;
-  const stop = () => { clearInterval(watch); removeEventListener("message", onMessage); };
-  const onMessage = (e) => {
-    if (e.source !== popup || e.origin !== origin) return;
-    if (e.data?.lopecode === "broker ready" && !asked) { asked = true; popup.postMessage({lopecode: "broker request", verb, data}, origin); }
-    if (e.data?.lopecode === "broker answer") {
-      stop();
-      if (e.data.error) no(Object.assign(new Error(e.data.error.message), e.data.error)); // the window stays, showing why
-      else { ok(e.data.result); setTimeout(() => popup.close(), 1500); } // the broker closes itself too; a window it opened in the write can keep it from that
-    }
-  };
-  // a window of another site sends no event when it closes
-  const watch = setInterval(() => { if (popup.closed) { stop(); no(Object.assign(new Error("The window was closed. Nothing was written."), {code: "Closed"})); } }, 500);
-  addEventListener("message", onMessage);
-  popup.location.href = origin + "/";
-}));};
-const _atb_8 = function _anonymous(md) {return (md`## The broker's half
-
-\`listenForRequest()\` waits for the first request from the window that opened this one, and keeps its origin: the answer goes to that origin alone. \`brokerPanel({request, session})\` draws the request and the Write button.
-
-\`id.lopecode.com\` serves the bundle \`broker\` of lopecode's repository, built from \`lopecode/notebooks/broker.html\` by \`tools/session/build-broker.ts\`. Its one module, \`@tomlarkworthy/broker-page\`, has two cells: \`request = listenForRequest()\`, and \`page\`, which calls \`brokerPanel({request, session: currentSession})\` again when the sign-in changes, so the panel is drawn again after **Sign in**; a panel that is writing is kept.`);};
-const _atb_9 = function _listenForRequest(addEventListener,removeEventListener) {return ((win = window) => new Promise((ok) => {
-  if (!win.opener) return ok(null);
-  const onMessage = (e) => {
-    if (e.source !== win.opener || e.data?.lopecode !== "broker request") return;
-    removeEventListener("message", onMessage);
-    const origin = e.origin, opener = win.opener;
-    ok({origin, verb: e.data.verb, data: e.data.data, answer: (message) => opener.postMessage({lopecode: "broker answer", ...message}, origin)});
-  };
-  addEventListener("message", onMessage);
-  win.opener.postMessage({lopecode: "broker ready"}, "*"); // says only that this window is ready
-}));};
-const _atb_10 = function _describeRecords(getRecord,listBundleVersions,sessionStore) {return (async ({checked, session, xrpc}) => { // each record with what writing it does, read from the signer's repository; a record that will not be written is left out
-  const out = [];
-  let found = null;
-  for (const r of checked.records) {
-    let effect = "";
-    if (r.collection === "com.lopecode.session") {
-      const head = await sessionStore({session, xrpc}).head(r.rkey).catch(() => null);
-      effect = head ? "replaces your saved copy" : "new";
-    } else if (r.collection === "com.lopecode.bundle") {
-      found = await getRecord(`at://${session.did}/com.lopecode.bundle/${r.rkey}`).catch(() => null);
-      const n = found ? (await listBundleVersions({did: session.did, session, xrpc, rkey: r.rkey}).catch(() => [])).length + 1 : 0;
-      effect = found ? `replaces version ${n}` : "new";
-    } else if (r.collection === "com.lopecode.bundle.version") {
-      if (!found) continue; // a snapshot of the bundle before, made only when there is one
-      effect = "keeps the version it replaces";
-    } else if (r.collection === "site.standard.publication") effect = "your site's entry, if it changed";
-    else if (r.collection === "site.standard.document") effect = found?.value.stdDocUri ? "replaces the page's entry" : "new";
-    out.push({...r, effect});
-  }
-  return out;
-});};
-const _atb_11 = function _runRequest(sessionStore,canStore,allowSessions,withPermission,extractFiles,publishBundle,knownCidsFromPds,identityOf,publishToStdSite,publishStdPub,publishStdDoc,didHost,getRecord,notifyOfUpdate,hostsOf) {return (async ({checked, data, session, xrpc, popup}) => { // popup: opened in the click, when a sign-in window may be needed
-  if (checked.verb === "session") {
-    const me = canStore(session) ? session : await allowSessions({handle: session.handle, did: session.did, popup});
-    popup?.close?.();
-    const saved = await sessionStore({session: me, xrpc}).save({id: checked.label, html: data.html, title: String(data.title || ""), from: data.from || null, changed: Array.isArray(data.changed) ? data.changed : [], seen: data.seen || null});
-    return {cid: saved.cid, savedAt: saved.savedAt, repo: me.did};
-  }
-  const rkey = data.rkey, title = String(data.title || rkey), description = String(data.description || "");
-  const files = await extractFiles(data.html), prior = await getRecord(`at://${session.did}/com.lopecode.bundle/${rkey}`).catch(() => null);
-  const known = await identityOf(session.did).then(({pds}) => knownCidsFromPds({pds, did: session.did})).catch(() => null);
-  const scopes = ["repo:com.lopecode.bundle", "repo:com.lopecode.bundle.version", "repo:site.standard.publication", "repo:site.standard.document", "blob:*/*"];
-  const result = await withPermission({session, scopes, popup}, async ({session: s, xrpc: x}) => {
-    const allowed = async () => s, baseUrl = "https://" + didHost(session.did), coverImage = prior?.value.coverImage;
-    const std = await publishToStdSite({session: s, xrpc: x, ensureScopes: allowed, rkey, priorDocUri: prior?.value.stdDocUri, title, baseUrl, description, coverImage, pubName: "@" + session.handle, pubUrl: baseUrl}, {publishStdPub, publishStdDoc})
-      .catch((e) => { console.warn("standard.site", e); return null; }); // the page is what was asked for
-    return publishBundle({session: s, xrpc: x, ensureScopes: allowed, files, title, rkey, prior: prior ? {cid: prior.cid, value: prior.value} : null, knownCids: known, description, coverImage, stdDocUri: std?.uri});
-  });
-  notifyOfUpdate(result.uri);
-  return {uri: result.uri, cid: result.cid, repo: session.did, web: `https://${hostsOf(session).at(-1)}/r/${rkey}`};
-});};
-const _atb_12 = function _brokerPanel(htl,checkRequest,describeRecords,runRequest,loginWidget,allowSessions,openPopup,canStore,xrpc) {return (({request, session}) => { // the broker page; session is the sign-in kept on this origin
-  const root = htl.html`<div class="atb">`, line = (text, cls = "") => { const d = document.createElement("div"); d.className = cls; d.textContent = text; return d; };
-  const css = htl.html`<style>.atb{font:14px/1.45 system-ui,sans-serif;max-width:440px;padding:16px;box-sizing:border-box}.atb h1{font-size:18px;margin:0 0 6px}.atb .who{opacity:.75;margin-bottom:12px;word-break:break-word}
-.atb .rec{font:12px/1.5 ui-monospace,monospace;padding:6px 0;border-top:1px solid #8884;word-break:break-all}.atb .why{margin:12px 0}.atb .row{display:flex;gap:8px;margin-top:14px}.atb button{font:inherit;padding:6px 12px;cursor:pointer}</style>`;
-  const show = (...nodes) => root.replaceChildren(css, ...nodes);
-  const size = (n) => n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : n > 1e3 ? Math.round(n / 1e3) + " KB" : n + " B";
-  const button = (label, onclick) => { const b = document.createElement("button"); b.textContent = label; b.onclick = onclick; return b; };
-  if (!request) { show(line("The broker writes for a notebook session, and opens from one. Nothing to do here.", "why")); return root; }
-  const checked = checkRequest(request, session);
-  if (!checked.ok) { request.answer({error: {code: "Refused", message: checked.why}}); show(htl.html`<h1>Nothing was written</h1>`, line(checked.why, "why")); return root; }
-  const who = line(`Session ${checked.label} · ${String(request.data?.title || "untitled")}`, "who");
-  if (!session) {
-    show(htl.html`<h1>Allow this session to write?</h1>`, who, line("Sign in to write to your repository.", "why"),
-      loginWidget({signIn: (handle, {did}) => allowSessions({handle, did, popup: openPopup()})}), htl.html`<div class="row">${button("Cancel", () => { request.answer({error: {code: "Closed", message: "Cancelled. Nothing was written."}}); window.close(); })}</div>`);
-    return root;
-  }
-  show(htl.html`<h1>Allow this session to write?</h1>`, who, line("Reading your repository…", "why"));
-  describeRecords({checked, session, xrpc}).catch(() => checked.records.map((r) => ({...r, effect: ""}))).then((records) => {
-    const write = button(`Write ${records.length} record${records.length > 1 ? "s" : ""}`, async () => {
-      const popup = checked.verb === "bundle" ? (session.authType === "oauth" ? openPopup() : null) : canStore(session) ? null : openPopup(); // inside the click
-      write.disabled = cancel.disabled = true;
-      root.dataset.busy = "1"; // the page keeps this panel while a sign-in it makes changes the session
-      status.textContent = "Writing…";
-      try {
-        const result = await runRequest({checked, data: request.data, session, xrpc, popup});
-        request.answer({result});
-        show(htl.html`<h1>Written</h1>`, who, line(result.web || "Saved to your repository.", "why"));
-        setTimeout(() => window.close(), 800);
-      } catch (e) {
-        popup?.close?.();
-        request.answer({error: {code: e.code || "Failed", status: e.status, message: e.message}}); // one answer a request: the page asks again with a new window
-        show(htl.html`<h1>Nothing was written</h1>`, who, line(e.message, "why"), htl.html`<div class="row">${button("Close", () => window.close())}</div>`);
-      } finally { delete root.dataset.busy; }
-    });
-    const cancel = button("Cancel", () => { request.answer({error: {code: "Closed", message: "Cancelled. Nothing was written."}}); window.close(); });
-    const status = line("", "why");
-    show(htl.html`<h1>Allow this session to write?</h1>`, who, line(`As @${session.handle}, to ${session.did}:`, "why"),
-      ...records.map((r) => line(`${r.collection}/${r.rkey}${r.effect ? " · " + r.effect : ""}${r.size ? " · " + size(r.size) : ""}`, "rec")),
-      htl.html`<div class="row">${write}${cancel}</div>`, status);
-  });
-  return root;
-});};
-const _atb_13 = function _anonymous(md) {return (md`## Tests`);};
-const _atb_14 = function _test_isSessionOrigin_takes_a_sandbox_origin_only(isSessionOrigin,expect) {return ((() => {
-  expect(isSessionOrigin("https://k3x7q2m4abcde.sandbox-lopecode.com")).toBe(true);
-  for (const o of ["https://k3x7q2m4abcd.sandbox-lopecode.com", "https://lopecode.com", "https://id.lopecode.com", "https://k3x7q2m4abcde.sandbox-lopecode.com.evil.test",
-    "http://k3x7q2m4abcde.sandbox-lopecode.com", "https://K3X7Q2M4ABCDE.sandbox-lopecode.com", "https://k3x7q2m4abc1e.sandbox-lopecode.com", "null"]) expect(isSessionOrigin(o)).toBe(false);
-  return "8 refused";
-})());};
-const _atb_15 = function _test_checkRequest_writes_only_what_a_session_may(checkRequest,expect) {return ((() => {
-  const S = "https://k3x7q2m4abcde.sandbox-lopecode.com", owner = {did: "did:plc:j7nm3lrd5h7fm3sfhcv3lhfv"}, other = {did: "did:plc:someone"};
-  const s = checkRequest({origin: S, verb: "session", data: {html: "<p>x", id: "zzzzzzzzzzzzz"}}, other);
-  expect(s.records).toEqual([{collection: "com.lopecode.session", rkey: "k3x7q2m4abcde", size: 4}]); // the rkey is the page's label, not the request's id
-  expect(checkRequest({origin: S, verb: "bundle", data: {html: "<p>", rkey: "my-fork"}}, other).records[0]).toEqual({collection: "com.lopecode.bundle", rkey: "my-fork", size: 3});
-  expect(checkRequest({origin: S, verb: "bundle", data: {html: "<p>", rkey: "lopefeed"}}, other).ok).toBe(true);
-  for (const [r, who] of [
-    [{origin: "https://lopecode.com", verb: "session", data: {html: "x"}}, other],
-    [{origin: "https://k3x7q2m4abcd.sandbox-lopecode.com", verb: "session", data: {html: "x"}}, other],
-    [{origin: S, verb: "deleteRecord", data: {collection: "com.lopecode.session", rkey: "k3x7q2m4abcde"}}, other],
-    [{origin: S, verb: "record", data: {collection: "app.bsky.feed.post", record: {}}}, other],
-    [{origin: S, verb: "bundle", data: {html: "<p>", rkey: "../x"}}, other],
-    [{origin: S, verb: "bundle", data: {html: "<p>", rkey: "lopefeed"}}, owner],
-    [{origin: S, verb: "session", data: {html: 7}}, other]]) expect(checkRequest(r, who).ok).toBe(false);
-  expect(checkRequest({origin: "https://lopecode.com", verb: "session", data: {html: "x"}}).why).toBe("This request did not come from a sandbox-lopecode.com session. Nothing was written.");
-  return "7 refused";
-})());};
-const _atb_16 = async function _test_runRequest_saves_the_session_under_the_pages_label(fakeSpace,runRequest,checkRequest,sessionStore,expect) {
-  const {xrpc} = fakeSpace(), session = {did: "did:plc:me", handle: "me.test", authType: "oauth", scopes: ["space:com.lopecode.session?collection=com.lopecode.session"]};
-  const request = {origin: "https://k3x7q2m4abcde.sandbox-lopecode.com", verb: "session", data: {html: "<p>edited", title: "Fork", id: "other", from: {uri: "at://did:plc:x/com.lopecode.bundle/y"}, changed: ["@a/b"]}};
-  const out = await runRequest({checked: checkRequest(request, session), data: request.data, session, xrpc, popup: null});
-  expect(out.repo).toBe("did:plc:me");
-  const {html, value} = await sessionStore({session, xrpc}).open("k3x7q2m4abcde");
-  expect([html, value.title, value.changed]).toEqual(["<p>edited", "Fork", ["@a/b"]]);
-  return "saved as k3x7q2m4abcde";
-};
-const _atb_17 = async function _test_askBroker_asks_once_and_takes_the_answer_from_the_broker_only(askBroker,expect) {
-  const sent = [], popup = {closed: false, location: {}, postMessage: (m, o) => sent.push([m.lopecode, o])};
-  const asking = askBroker({popup, verb: "session", data: {html: "x"}, origin: "https://id.lopecode.com"});
-  const say = (data, origin = "https://id.lopecode.com", source = popup) => window.dispatchEvent(Object.assign(new Event("message"), {data, origin, source}));
-  say({lopecode: "broker ready"});
-  say({lopecode: "broker ready"});
-  say({lopecode: "broker answer", result: {cid: "forged"}}, "https://evil.test");
-  say({lopecode: "broker answer", result: {cid: "forged"}}, "https://id.lopecode.com", {});
-  say({lopecode: "broker answer", result: {cid: "c1"}});
-  expect(await asking).toEqual({cid: "c1"});
-  expect(sent).toEqual([["broker request", "https://id.lopecode.com"]]);
-  expect(popup.location.href).toBe("https://id.lopecode.com/");
-  return "one request, one answer";
-};
-export default function define(runtime, observer) {
-  const main = runtime.module();
-  const $def = (pid, name, deps, fn) => {
-    main.variable(observer(name)).define(name, deps, fn).pid = pid;
-  };
-  $def("_atb_0", null, ["md"], _atb_0);
-  $def("_atb_1", "brokerOrigin", [], _atb_1);
-  $def("_atb_2", "isSessionOrigin", [], _atb_2);
-  $def("_atb_3", "trustedBundles", [], _atb_3);
-  $def("_atb_4", "checkRequest", ["isSessionOrigin","trustedBundles"], _atb_4);
-  $def("_atb_5", null, ["md"], _atb_5);
-  $def("_atb_6", "openBroker", [], _atb_6);
-  $def("_atb_7", "askBroker", ["brokerOrigin","addEventListener","removeEventListener"], _atb_7);
-  $def("_atb_8", null, ["md"], _atb_8);
-  $def("_atb_9", "listenForRequest", ["addEventListener","removeEventListener"], _atb_9);
-  $def("_atb_10", "describeRecords", ["getRecord","listBundleVersions","sessionStore"], _atb_10);
-  $def("_atb_11", "runRequest", ["sessionStore","canStore","allowSessions","withPermission","extractFiles","publishBundle","knownCidsFromPds","identityOf","publishToStdSite","publishStdPub","publishStdDoc","didHost","getRecord","notifyOfUpdate","hostsOf"], _atb_11);
-  $def("_atb_12", "brokerPanel", ["htl","checkRequest","describeRecords","runRequest","loginWidget","allowSessions","openPopup","canStore","xrpc"], _atb_12);
-  $def("_atb_13", null, ["md"], _atb_13);
-  $def("_atb_14", "test_isSessionOrigin_takes_a_sandbox_origin_only", ["isSessionOrigin","expect"], _atb_14);
-  $def("_atb_15", "test_checkRequest_writes_only_what_a_session_may", ["checkRequest","expect"], _atb_15);
-  $def("_atb_16", "test_runRequest_saves_the_session_under_the_pages_label", ["fakeSpace","runRequest","checkRequest","sessionStore","expect"], _atb_16);
-  $def("_atb_17", "test_askBroker_asks_once_and_takes_the_answer_from_the_broker_only", ["askBroker","expect"], _atb_17);
-  main.define("module @tomlarkworthy/at-login", [], async () => runtime.module((await import("/@tomlarkworthy/at-login.js?v=4")).default));
-  main.define("loginWidget", ["module @tomlarkworthy/at-login","@variable"], (_, v) => v.import("loginWidget", _));
-  main.define("xrpc", ["module @tomlarkworthy/at-login","@variable"], (_, v) => v.import("xrpc", _));
-  main.define("module @tomlarkworthy/at-session", [], async () => runtime.module((await import("/@tomlarkworthy/at-session.js?v=4")).default));
-  main.define("sessionStore", ["module @tomlarkworthy/at-session","@variable"], (_, v) => v.import("sessionStore", _));
-  main.define("canStore", ["module @tomlarkworthy/at-session","@variable"], (_, v) => v.import("canStore", _));
-  main.define("allowSessions", ["module @tomlarkworthy/at-session","@variable"], (_, v) => v.import("allowSessions", _));
-  main.define("withPermission", ["module @tomlarkworthy/at-session","@variable"], (_, v) => v.import("withPermission", _));
-  main.define("openPopup", ["module @tomlarkworthy/at-session","@variable"], (_, v) => v.import("openPopup", _));
-  main.define("hostsOf", ["module @tomlarkworthy/at-session","@variable"], (_, v) => v.import("hostsOf", _));
-  main.define("fakeSpace", ["module @tomlarkworthy/at-session","@variable"], (_, v) => v.import("fakeSpace", _));
-  main.define("module @tomlarkworthy/at-write", [], async () => runtime.module((await import("/@tomlarkworthy/at-write.js?v=4")).default));
-  main.define("extractFiles", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("extractFiles", _));
-  main.define("publishBundle", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("publishBundle", _));
-  main.define("knownCidsFromPds", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("knownCidsFromPds", _));
-  main.define("publishToStdSite", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("publishToStdSite", _));
-  main.define("publishStdPub", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("publishStdPub", _));
-  main.define("publishStdDoc", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("publishStdDoc", _));
-  main.define("listBundleVersions", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("listBundleVersions", _));
-  main.define("didHost", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("didHost", _));
-  main.define("notifyOfUpdate", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("notifyOfUpdate", _));
-  main.define("module @tomlarkworthy/at-module", [], async () => runtime.module((await import("/@tomlarkworthy/at-module.js?v=4")).default));
-  main.define("identityOf", ["module @tomlarkworthy/at-module","@variable"], (_, v) => v.import("identityOf", _));
-  main.define("getRecord", ["module @tomlarkworthy/at-module","@variable"], (_, v) => v.import("getRecord", _));
-  main.define("module @tomlarkworthy/jest-expect-standalone", [], async () => runtime.module((await import("/@tomlarkworthy/jest-expect-standalone.js?v=4")).default));
-  main.define("expect", ["module @tomlarkworthy/jest-expect-standalone","@variable"], (_, v) => v.import("expect", _));
-  return main;
-}</script><!--/-->
-
 <script id="@tomlarkworthy/themes" 
   type="text/plain"
   data-mime="application/javascript"
@@ -6345,6 +6077,277 @@ export default function define(runtime, observer) {
   $def("_16bhmn1", "extra_css", [], _16bhmn1);  
   $def("_rijq1n", "current_theme", ["themes"], _rijq1n);
   $def("_2nsk6r", "inject", ["theme_properties","html","htl","theme_name"], _2nsk6r);  
+  return main;
+}</script><!--/-->
+
+<script id="@tomlarkworthy/at-broker" 
+  type="text/plain"
+  data-mime="application/javascript"
+>
+const _atb_0 = function _anonymous(md) {return (md`# Broker
+
+A notebook opened for editing runs on a \`*.sandbox-lopecode.com\` page, which holds no sign-in. To save the session to your repository, or to publish the page, that page opens the broker on \`id.lopecode.com\`. The broker shows what would be written; nothing is written until you click **Write** there.
+
+~~~js
+import {askBroker, openBroker} from "@tomlarkworthy/at-broker"
+
+// in a click, so the browser lets the window open
+const popup = openBroker();
+await askBroker({popup, verb: "session", data: {html, title, from, changed, seen}}); // {cid, savedAt, repo}
+await askBroker({popup, verb: "bundle", data: {html, title, rkey, description}});    // {uri, cid, web}
+~~~
+
+A refusal, a failure or a closed window rejects with an error whose \`code\` is \`Blocked\` (the browser did not open the window), \`Refused\`, the PDS's error code (\`Conflict\` when another tab saved the session since), \`Unread\` (the repository did not answer, so nothing was written), \`Failed\`, or \`Closed\`. The broker answers once: after a failure the page asks again with a new window.
+
+The broker answers only a page whose origin is \`https://<13 characters of a-z and 2-7>.sandbox-lopecode.com\`. It does two things, and takes no record, collection or repository from the request:
+
+| verb | what the broker writes | where |
+|---|---|---|
+| \`session\` | the session record, \`com.lopecode.session\`, rkey = the page's own label | the signed-in repository's private space |
+| \`bundle\` | the page, as at-write publishes one: \`com.lopecode.bundle\` at \`rkey\`; a \`com.lopecode.bundle.version\` of the bundle it replaces, if there is one; \`site.standard.publication/self\`, if it changed; the page's \`site.standard.document\` | the signed-in repository |
+
+The page sends HTML; the broker takes the files and their CIDs from it itself. A bundle that lopecode.com serves as its own page (\`trustedBundles\`) is not published from a session.`);};
+const _atb_1 = function _brokerOrigin() {return ("https://id.lopecode.com");};
+const _atb_2 = function _isSessionOrigin() {return ((origin) => /^https:\/\/[2-7a-z]{13}\.sandbox-lopecode\.com$/.test(String(origin)));};
+const _atb_3 = function _trustedBundles() {return ([ // pages lopecode.com serves itself, from its own repository
+  {did: "did:plc:j7nm3lrd5h7fm3sfhcv3lhfv", rkey: "lopefeed"},
+  {did: "did:plc:j7nm3lrd5h7fm3sfhcv3lhfv", rkey: "ledger"},
+  {did: "did:plc:j7nm3lrd5h7fm3sfhcv3lhfv", rkey: "broker"}
+]);};
+const _atb_4 = function _checkRequest(isSessionOrigin,trustedBundles) {return (({origin, verb, data}, signer) => { // what a request may write, before anything is read
+  const refused = (why) => ({ok: false, why});
+  if (!isSessionOrigin(origin)) return refused("This request did not come from a sandbox-lopecode.com session. Nothing was written.");
+  const label = new URL(origin).hostname.split(".")[0], page = (x) => typeof x === "string" && x.length > 0 && x.length <= 64e6;
+  if (verb === "session") {
+    if (!page(data?.html)) return refused("A session is sent as one page of HTML. Nothing was written.");
+    return {ok: true, verb, label, records: [{collection: "com.lopecode.session", rkey: label, size: data.html.length}]};
+  }
+  if (verb === "bundle") {
+    const rkey = data?.rkey;
+    if (!page(data?.html) || typeof rkey !== "string" || !/^[a-z0-9][a-z0-9-]{0,99}$/.test(rkey)) return refused("A page is published as HTML at an address of lowercase letters, digits and dashes. Nothing was written.");
+    if (signer && trustedBundles.some((t) => t.did === signer.did && t.rkey === rkey)) return refused(`${rkey} is a page lopecode.com serves itself. It is not published from a session. Nothing was written.`);
+    return {ok: true, verb, label, records: [{collection: "com.lopecode.bundle", rkey, size: data.html.length}, {collection: "com.lopecode.bundle.version", rkey: rkey + "--…"}, {collection: "site.standard.publication", rkey: "self"}, {collection: "site.standard.document", rkey: "…"}]};
+  }
+  return refused("A session may save itself or publish a page, and nothing else. Nothing was written.");
+});};
+const _atb_5 = function _anonymous(md) {return (md`## The page's half`);};
+const _atb_6 = function _openBroker() {return (() => window.open("about:blank", "lopecode-broker", "width=480,height=720,popup=1"));};
+const _atb_7 = function _askBroker(brokerOrigin,addEventListener,removeEventListener) {return (({popup, verb, data, origin = brokerOrigin}) => new Promise((ok, no) => {
+  if (!popup) return no(Object.assign(new Error("The browser blocked the window. Allow popups for this page and try again."), {code: "Blocked"}));
+  let asked = false;
+  const stop = () => { clearInterval(watch); removeEventListener("message", onMessage); };
+  const onMessage = (e) => {
+    if (e.source !== popup || e.origin !== origin) return;
+    if (e.data?.lopecode === "broker ready" && !asked) { asked = true; popup.postMessage({lopecode: "broker request", verb, data}, origin); }
+    if (e.data?.lopecode === "broker answer") {
+      stop();
+      if (e.data.error) no(Object.assign(new Error(e.data.error.message), e.data.error)); // the window stays, showing why
+      else ok(e.data.result); // the broker closes itself
+    }
+  };
+  // a window of another site sends no event when it closes
+  const watch = setInterval(() => { if (popup.closed) { stop(); no(Object.assign(new Error("The window was closed. Nothing was written."), {code: "Closed"})); } }, 500);
+  addEventListener("message", onMessage);
+  popup.location.href = origin + "/";
+}));};
+const _atb_8 = function _anonymous(md) {return (md`## The broker's half
+
+\`listenForRequest()\` waits for the first request from the window that opened this one, and keeps its origin: the answer goes to that origin alone. \`brokerPanel({request, session})\` draws the request and the Write button.
+
+\`id.lopecode.com\` serves the bundle \`broker\` of lopecode's repository, built from \`lopecode/notebooks/broker.html\` by \`tools/session/build-broker.ts\`. Its one module, \`@tomlarkworthy/broker-page\`, has two cells: \`request = listenForRequest()\`, and \`page\`, which calls \`brokerPanel({request, session: currentSession})\` again when the sign-in changes, so the panel is drawn again after **Sign in**; a panel that is writing is kept.`);};
+const _atb_9 = function _listenForRequest(addEventListener,removeEventListener) {return ((win = window) => new Promise((ok) => {
+  if (!win.opener) return ok(null);
+  const onMessage = (e) => {
+    if (e.source !== win.opener || e.data?.lopecode !== "broker request") return;
+    removeEventListener("message", onMessage);
+    const origin = e.origin, opener = win.opener;
+    ok({origin, verb: e.data.verb, data: e.data.data, answer: (message) => opener.postMessage({lopecode: "broker answer", ...message}, origin)});
+  };
+  addEventListener("message", onMessage);
+  win.opener.postMessage({lopecode: "broker ready"}, "*"); // says only that this window is ready
+}));};
+const _atb_10 = function _describeRecords(getRecord,listBundleVersions,sessionStore) {return (async ({checked, session, xrpc}) => { // each record with what writing it does, read from the signer's repository; a record that will not be written is left out
+  const out = [];
+  let found = null;
+  for (const r of checked.records) {
+    let effect = "";
+    if (r.collection === "com.lopecode.session") {
+      const head = await sessionStore({session, xrpc}).head(r.rkey).catch(() => undefined); // head answers null for none
+      effect = head === undefined ? "your repository did not answer: it may replace a saved copy" : head ? "replaces your saved copy" : "new";
+    } else if (r.collection === "com.lopecode.bundle") {
+      found = await getRecord(`at://${session.did}/com.lopecode.bundle/${r.rkey}`).catch((e) => /40[04]|NotFound/.test(e.message) ? null : undefined);
+      const n = found ? (await listBundleVersions({did: session.did, session, xrpc, rkey: r.rkey}).catch(() => [])).length + 1 : 0;
+      effect = found === undefined ? "your repository did not answer: the write will stop" : found ? `replaces version ${n}` : "new";
+    } else if (r.collection === "com.lopecode.bundle.version") {
+      if (found === null) continue; // a snapshot of the bundle before, made only when there is one
+      effect = "keeps the version it replaces";
+    } else if (r.collection === "site.standard.publication") effect = "your site's entry, if it changed";
+    else if (r.collection === "site.standard.document") effect = found?.value.stdDocUri ? "replaces the page's entry" : "new";
+    out.push({...r, effect});
+  }
+  return out;
+});};
+const _atb_11 = function _runRequest(sessionStore,canStore,allowSessions,withPermission,extractFiles,publishBundle,knownCidsFromPds,identityOf,publishToStdSite,publishStdPub,publishStdDoc,didHost,getRecord,notifyOfUpdate,hostsOf) {return (async ({checked, data, session, xrpc, popup}) => { // popup: opened in the click, when a sign-in window may be needed
+  if (checked.verb === "session") {
+    const me = canStore(session) ? session : await allowSessions({handle: session.handle, did: session.did, popup});
+    popup?.close?.();
+    const saved = await sessionStore({session: me, xrpc}).save({id: checked.label, html: data.html, title: String(data.title || ""), from: data.from || null, changed: Array.isArray(data.changed) ? data.changed : [], seen: data.seen || null});
+    return {cid: saved.cid, savedAt: saved.savedAt, repo: me.did};
+  }
+  const rkey = data.rkey, title = String(data.title || rkey), description = String(data.description || "");
+  const files = await extractFiles(data.html), prior = await getRecord(`at://${session.did}/com.lopecode.bundle/${rkey}`).catch((e) => {
+    if (/40[04]|NotFound/.test(e.message)) return null;
+    throw Object.assign(new Error(`Your repository did not answer (${e.message}), so the page before is unknown. Nothing was written.`), {code: "Unread"}); // a publish with no prior keeps no version of it
+  });
+  const known = await identityOf(session.did).then(({pds}) => knownCidsFromPds({pds, did: session.did})).catch(() => null);
+  const scopes = ["repo:com.lopecode.bundle", "repo:com.lopecode.bundle.version", "repo:site.standard.publication", "repo:site.standard.document", "blob:*/*"];
+  const result = await withPermission({session, scopes, popup}, async ({session: s, xrpc: x}) => {
+    const allowed = async () => s, baseUrl = "https://" + didHost(session.did), coverImage = prior?.value.coverImage;
+    const std = await publishToStdSite({session: s, xrpc: x, ensureScopes: allowed, rkey, priorDocUri: prior?.value.stdDocUri, title, baseUrl, description, coverImage, pubName: "@" + session.handle, pubUrl: baseUrl}, {publishStdPub, publishStdDoc})
+      .catch((e) => { console.warn("standard.site", e); return null; }); // the page is what was asked for
+    return publishBundle({session: s, xrpc: x, ensureScopes: allowed, files, title, rkey, prior: prior ? {cid: prior.cid, value: prior.value} : null, knownCids: known, description, coverImage, stdDocUri: std?.uri});
+  });
+  notifyOfUpdate(result.uri);
+  return {uri: result.uri, cid: result.cid, repo: session.did, web: `https://${hostsOf(session).at(-1)}/r/${rkey}`};
+});};
+const _atb_12 = function _brokerPanel(htl,checkRequest,describeRecords,runRequest,loginWidget,allowSessions,openPopup,canStore,xrpc) {return (({request, session}) => { // the broker page; session is the sign-in kept on this origin
+  const root = htl.html`<div class="atb">`, line = (text, cls = "") => { const d = document.createElement("div"); d.className = cls; d.textContent = text; return d; };
+  const css = htl.html`<style>.atb{font:14px/1.45 system-ui,sans-serif;max-width:440px;padding:16px;box-sizing:border-box}.atb h1{font-size:18px;margin:0 0 6px}.atb .who{opacity:.75;margin-bottom:12px;word-break:break-word}
+.atb .rec{font:12px/1.5 ui-monospace,monospace;padding:6px 0;border-top:1px solid #8884;word-break:break-all}.atb .why{margin:12px 0}.atb .row{display:flex;gap:8px;margin-top:14px}.atb button{font:inherit;padding:6px 12px;cursor:pointer}</style>`;
+  const show = (...nodes) => root.replaceChildren(css, ...nodes);
+  const size = (n) => n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : n > 1e3 ? Math.round(n / 1e3) + " KB" : n + " B";
+  const button = (label, onclick) => { const b = document.createElement("button"); b.textContent = label; b.onclick = onclick; return b; };
+  if (!request) { show(line("The broker writes for a notebook session, and opens from one. Nothing to do here.", "why")); return root; }
+  const checked = checkRequest(request, session);
+  if (!checked.ok) { request.answer({error: {code: "Refused", message: checked.why}}); show(htl.html`<h1>Nothing was written</h1>`, line(checked.why, "why")); return root; }
+  const who = line(`Session ${checked.label} · ${String(request.data?.title || "untitled")}`, "who");
+  if (!session) {
+    show(htl.html`<h1>Allow this session to write?</h1>`, who, line("Sign in to write to your repository.", "why"),
+      loginWidget({signIn: (handle, {did}) => allowSessions({handle, did, popup: openPopup()})}), htl.html`<div class="row">${button("Cancel", () => { request.answer({error: {code: "Closed", message: "Cancelled. Nothing was written."}}); window.close(); })}</div>`);
+    return root;
+  }
+  show(htl.html`<h1>Allow this session to write?</h1>`, who, line("Reading your repository…", "why"));
+  describeRecords({checked, session, xrpc}).catch(() => checked.records.map((r) => ({...r, effect: ""}))).then((records) => {
+    const write = button(`Write ${records.length} record${records.length > 1 ? "s" : ""}`, async () => {
+      const popup = checked.verb === "bundle" ? (session.authType === "oauth" ? openPopup() : null) : canStore(session) ? null : openPopup(); // inside the click
+      write.disabled = cancel.disabled = true;
+      root.dataset.busy = "1"; // the page keeps this panel while a sign-in it makes changes the session
+      status.textContent = "Writing…";
+      try {
+        const result = await runRequest({checked, data: request.data, session, xrpc, popup});
+        request.answer({result});
+        show(htl.html`<h1>Written</h1>`, who, line(result.web || "Saved to your repository.", "why"));
+        setTimeout(() => window.close(), 800);
+      } catch (e) {
+        popup?.close?.();
+        request.answer({error: {code: e.code || "Failed", status: e.status, message: e.message}}); // one answer a request: the page asks again with a new window
+        show(htl.html`<h1>Nothing was written</h1>`, who, line(e.message, "why"), htl.html`<div class="row">${button("Close", () => window.close())}</div>`);
+      } finally { delete root.dataset.busy; }
+    });
+    const cancel = button("Cancel", () => { request.answer({error: {code: "Closed", message: "Cancelled. Nothing was written."}}); window.close(); });
+    const status = line("", "why");
+    show(htl.html`<h1>Allow this session to write?</h1>`, who, line(`As @${session.handle}, to ${session.did}:`, "why"),
+      ...records.map((r) => line(`${r.collection}/${r.rkey}${r.effect ? " · " + r.effect : ""}${r.size ? " · " + size(r.size) : ""}`, "rec")),
+      htl.html`<div class="row">${write}${cancel}</div>`, status);
+  });
+  return root;
+});};
+const _atb_13 = function _anonymous(md) {return (md`## Tests`);};
+const _atb_14 = function _test_isSessionOrigin_takes_a_sandbox_origin_only(isSessionOrigin,expect) {return ((() => {
+  expect(isSessionOrigin("https://k3x7q2m4abcde.sandbox-lopecode.com")).toBe(true);
+  for (const o of ["https://k3x7q2m4abcd.sandbox-lopecode.com", "https://lopecode.com", "https://id.lopecode.com", "https://k3x7q2m4abcde.sandbox-lopecode.com.evil.test",
+    "http://k3x7q2m4abcde.sandbox-lopecode.com", "https://K3X7Q2M4ABCDE.sandbox-lopecode.com", "https://k3x7q2m4abc1e.sandbox-lopecode.com", "null"]) expect(isSessionOrigin(o)).toBe(false);
+  return "8 refused";
+})());};
+const _atb_15 = function _test_checkRequest_writes_only_what_a_session_may(checkRequest,expect) {return ((() => {
+  const S = "https://k3x7q2m4abcde.sandbox-lopecode.com", owner = {did: "did:plc:j7nm3lrd5h7fm3sfhcv3lhfv"}, other = {did: "did:plc:someone"};
+  const s = checkRequest({origin: S, verb: "session", data: {html: "<p>x", id: "zzzzzzzzzzzzz"}}, other);
+  expect(s.records).toEqual([{collection: "com.lopecode.session", rkey: "k3x7q2m4abcde", size: 4}]); // the rkey is the page's label, not the request's id
+  expect(checkRequest({origin: S, verb: "bundle", data: {html: "<p>", rkey: "my-fork"}}, other).records[0]).toEqual({collection: "com.lopecode.bundle", rkey: "my-fork", size: 3});
+  expect(checkRequest({origin: S, verb: "bundle", data: {html: "<p>", rkey: "lopefeed"}}, other).ok).toBe(true);
+  for (const [r, who] of [
+    [{origin: "https://lopecode.com", verb: "session", data: {html: "x"}}, other],
+    [{origin: "https://k3x7q2m4abcd.sandbox-lopecode.com", verb: "session", data: {html: "x"}}, other],
+    [{origin: S, verb: "deleteRecord", data: {collection: "com.lopecode.session", rkey: "k3x7q2m4abcde"}}, other],
+    [{origin: S, verb: "record", data: {collection: "app.bsky.feed.post", record: {}}}, other],
+    [{origin: S, verb: "bundle", data: {html: "<p>", rkey: "../x"}}, other],
+    [{origin: S, verb: "bundle", data: {html: "<p>", rkey: "lopefeed"}}, owner],
+    [{origin: S, verb: "session", data: {html: 7}}, other]]) expect(checkRequest(r, who).ok).toBe(false);
+  expect(checkRequest({origin: "https://lopecode.com", verb: "session", data: {html: "x"}}).why).toBe("This request did not come from a sandbox-lopecode.com session. Nothing was written.");
+  return "7 refused";
+})());};
+const _atb_16 = async function _test_runRequest_saves_the_session_under_the_pages_label(fakeSpace,runRequest,checkRequest,sessionStore,expect) {
+  const {xrpc} = fakeSpace(), session = {did: "did:plc:me", handle: "me.test", authType: "oauth", scopes: ["space:com.lopecode.session?collection=com.lopecode.session"]};
+  const request = {origin: "https://k3x7q2m4abcde.sandbox-lopecode.com", verb: "session", data: {html: "<p>edited", title: "Fork", id: "other", from: {uri: "at://did:plc:x/com.lopecode.bundle/y"}, changed: ["@a/b"]}};
+  const out = await runRequest({checked: checkRequest(request, session), data: request.data, session, xrpc, popup: null});
+  expect(out.repo).toBe("did:plc:me");
+  const {html, value} = await sessionStore({session, xrpc}).open("k3x7q2m4abcde");
+  expect([html, value.title, value.changed]).toEqual(["<p>edited", "Fork", ["@a/b"]]);
+  return "saved as k3x7q2m4abcde";
+};
+const _atb_17 = async function _test_askBroker_asks_once_and_takes_the_answer_from_the_broker_only(askBroker,expect) {
+  const sent = [], popup = {closed: false, location: {}, postMessage: (m, o) => sent.push([m.lopecode, o])};
+  const asking = askBroker({popup, verb: "session", data: {html: "x"}, origin: "https://id.lopecode.com"});
+  const say = (data, origin = "https://id.lopecode.com", source = popup) => window.dispatchEvent(Object.assign(new Event("message"), {data, origin, source}));
+  say({lopecode: "broker ready"});
+  say({lopecode: "broker ready"});
+  say({lopecode: "broker answer", result: {cid: "forged"}}, "https://evil.test");
+  say({lopecode: "broker answer", result: {cid: "forged"}}, "https://id.lopecode.com", {});
+  say({lopecode: "broker answer", result: {cid: "c1"}});
+  expect(await asking).toEqual({cid: "c1"});
+  expect(sent).toEqual([["broker request", "https://id.lopecode.com"]]);
+  expect(popup.location.href).toBe("https://id.lopecode.com/");
+  return "one request, one answer";
+};
+export default function define(runtime, observer) {
+  const main = runtime.module();
+  const $def = (pid, name, deps, fn) => {
+    main.variable(observer(name)).define(name, deps, fn).pid = pid;
+  };
+  $def("_atb_0", null, ["md"], _atb_0);
+  $def("_atb_1", "brokerOrigin", [], _atb_1);
+  $def("_atb_2", "isSessionOrigin", [], _atb_2);
+  $def("_atb_3", "trustedBundles", [], _atb_3);
+  $def("_atb_4", "checkRequest", ["isSessionOrigin","trustedBundles"], _atb_4);
+  $def("_atb_5", null, ["md"], _atb_5);
+  $def("_atb_6", "openBroker", [], _atb_6);
+  $def("_atb_7", "askBroker", ["brokerOrigin","addEventListener","removeEventListener"], _atb_7);
+  $def("_atb_8", null, ["md"], _atb_8);
+  $def("_atb_9", "listenForRequest", ["addEventListener","removeEventListener"], _atb_9);
+  $def("_atb_10", "describeRecords", ["getRecord","listBundleVersions","sessionStore"], _atb_10);
+  $def("_atb_11", "runRequest", ["sessionStore","canStore","allowSessions","withPermission","extractFiles","publishBundle","knownCidsFromPds","identityOf","publishToStdSite","publishStdPub","publishStdDoc","didHost","getRecord","notifyOfUpdate","hostsOf"], _atb_11);
+  $def("_atb_12", "brokerPanel", ["htl","checkRequest","describeRecords","runRequest","loginWidget","allowSessions","openPopup","canStore","xrpc"], _atb_12);
+  $def("_atb_13", null, ["md"], _atb_13);
+  $def("_atb_14", "test_isSessionOrigin_takes_a_sandbox_origin_only", ["isSessionOrigin","expect"], _atb_14);
+  $def("_atb_15", "test_checkRequest_writes_only_what_a_session_may", ["checkRequest","expect"], _atb_15);
+  $def("_atb_16", "test_runRequest_saves_the_session_under_the_pages_label", ["fakeSpace","runRequest","checkRequest","sessionStore","expect"], _atb_16);
+  $def("_atb_17", "test_askBroker_asks_once_and_takes_the_answer_from_the_broker_only", ["askBroker","expect"], _atb_17);
+  main.define("module @tomlarkworthy/at-login", [], async () => runtime.module((await import("/@tomlarkworthy/at-login.js?v=4")).default));
+  main.define("loginWidget", ["module @tomlarkworthy/at-login","@variable"], (_, v) => v.import("loginWidget", _));
+  main.define("xrpc", ["module @tomlarkworthy/at-login","@variable"], (_, v) => v.import("xrpc", _));
+  main.define("module @tomlarkworthy/at-session", [], async () => runtime.module((await import("/@tomlarkworthy/at-session.js?v=4")).default));
+  main.define("sessionStore", ["module @tomlarkworthy/at-session","@variable"], (_, v) => v.import("sessionStore", _));
+  main.define("canStore", ["module @tomlarkworthy/at-session","@variable"], (_, v) => v.import("canStore", _));
+  main.define("allowSessions", ["module @tomlarkworthy/at-session","@variable"], (_, v) => v.import("allowSessions", _));
+  main.define("withPermission", ["module @tomlarkworthy/at-session","@variable"], (_, v) => v.import("withPermission", _));
+  main.define("openPopup", ["module @tomlarkworthy/at-session","@variable"], (_, v) => v.import("openPopup", _));
+  main.define("hostsOf", ["module @tomlarkworthy/at-session","@variable"], (_, v) => v.import("hostsOf", _));
+  main.define("fakeSpace", ["module @tomlarkworthy/at-session","@variable"], (_, v) => v.import("fakeSpace", _));
+  main.define("module @tomlarkworthy/at-write", [], async () => runtime.module((await import("/@tomlarkworthy/at-write.js?v=4")).default));
+  main.define("extractFiles", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("extractFiles", _));
+  main.define("publishBundle", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("publishBundle", _));
+  main.define("knownCidsFromPds", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("knownCidsFromPds", _));
+  main.define("publishToStdSite", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("publishToStdSite", _));
+  main.define("publishStdPub", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("publishStdPub", _));
+  main.define("publishStdDoc", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("publishStdDoc", _));
+  main.define("listBundleVersions", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("listBundleVersions", _));
+  main.define("didHost", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("didHost", _));
+  main.define("notifyOfUpdate", ["module @tomlarkworthy/at-write","@variable"], (_, v) => v.import("notifyOfUpdate", _));
+  main.define("module @tomlarkworthy/at-module", [], async () => runtime.module((await import("/@tomlarkworthy/at-module.js?v=4")).default));
+  main.define("identityOf", ["module @tomlarkworthy/at-module","@variable"], (_, v) => v.import("identityOf", _));
+  main.define("getRecord", ["module @tomlarkworthy/at-module","@variable"], (_, v) => v.import("getRecord", _));
+  main.define("module @tomlarkworthy/jest-expect-standalone", [], async () => runtime.module((await import("/@tomlarkworthy/jest-expect-standalone.js?v=4")).default));
+  main.define("expect", ["module @tomlarkworthy/jest-expect-standalone","@variable"], (_, v) => v.import("expect", _));
   return main;
 }</script><!--/-->
 

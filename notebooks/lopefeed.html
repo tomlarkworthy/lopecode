@@ -45802,7 +45802,7 @@ const _ses_82_0 = function _test_statusOf_names_each_state(statusOf,expect) {
 const _ses_83_0 = function _test_every_action_of_a_state_can_be_run(statusOf,sessionWork,expect) {
   const me = {dirty: true, own: true, signedIn: true, oauth: true, allowed: true, host: "h"}, now = new Date().toISOString();
   const states = [{waiting: {savedAt: now}, dirty: false}, {...me, signedIn: false}, {...me, own: false}, {...me, oauth: false}, {...me, allowed: false}, {...me, error: {code: "MethodNotImplemented"}}, {...me, error: {code: "Conflict", savedAt: now}}, {...me, error: {}}, {...me, error: {code: "Export"}}, {...me, unkept: "full"}, {...me, unkept: "full", signedIn: false}, {...me, unkept: "full", own: false}, {...me, dirty: false, id: "s", savedAt: now}, {...me, dirty: false, id: "s", savedAt: now, file: "2020-01-01"}];
-  states.push(...[{}, {error: {message: "x"}}, {dirty: false, savedAt: now}].map((f) => ({...me, sandbox: true, ...f})));
+  states.push(...[{}, {error: {message: "x"}}, {dirty: false, id: "k3x7q2m4abcde", savedAt: now}].map((f) => ({...me, sandbox: true, ...f})));
   const missing = states.flatMap((f) => statusOf(f).actions).filter((a) => typeof sessionWork.actions[a] !== "function");
   expect(missing).toEqual([]);
   return "ok";
@@ -46224,7 +46224,7 @@ await askBroker({popup, verb: "session", data: {html, title, from, changed, seen
 await askBroker({popup, verb: "bundle", data: {html, title, rkey, description}});    // {uri, cid, web}
 ~~~
 
-A refusal, a failure or a closed window rejects with an error whose \`code\` is \`Refused\`, the PDS's error code (\`Conflict\` when another tab saved the session since), \`Failed\`, or \`Closed\`. The broker answers once: after a failure the page asks again with a new window.
+A refusal, a failure or a closed window rejects with an error whose \`code\` is \`Blocked\` (the browser did not open the window), \`Refused\`, the PDS's error code (\`Conflict\` when another tab saved the session since), \`Unread\` (the repository did not answer, so nothing was written), \`Failed\`, or \`Closed\`. The broker answers once: after a failure the page asks again with a new window.
 
 The broker answers only a page whose origin is \`https://<13 characters of a-z and 2-7>.sandbox-lopecode.com\`. It does two things, and takes no record, collection or repository from the request:
 
@@ -46269,7 +46269,7 @@ const _atb_7 = function _askBroker(brokerOrigin,addEventListener,removeEventList
     if (e.data?.lopecode === "broker answer") {
       stop();
       if (e.data.error) no(Object.assign(new Error(e.data.error.message), e.data.error)); // the window stays, showing why
-      else { ok(e.data.result); setTimeout(() => popup.close(), 1500); } // the broker closes itself too; a window it opened in the write can keep it from that
+      else ok(e.data.result); // the broker closes itself
     }
   };
   // a window of another site sends no event when it closes
@@ -46299,14 +46299,14 @@ const _atb_10 = function _describeRecords(getRecord,listBundleVersions,sessionSt
   for (const r of checked.records) {
     let effect = "";
     if (r.collection === "com.lopecode.session") {
-      const head = await sessionStore({session, xrpc}).head(r.rkey).catch(() => null);
-      effect = head ? "replaces your saved copy" : "new";
+      const head = await sessionStore({session, xrpc}).head(r.rkey).catch(() => undefined); // head answers null for none
+      effect = head === undefined ? "your repository did not answer: it may replace a saved copy" : head ? "replaces your saved copy" : "new";
     } else if (r.collection === "com.lopecode.bundle") {
-      found = await getRecord(`at://${session.did}/com.lopecode.bundle/${r.rkey}`).catch(() => null);
+      found = await getRecord(`at://${session.did}/com.lopecode.bundle/${r.rkey}`).catch((e) => /40[04]|NotFound/.test(e.message) ? null : undefined);
       const n = found ? (await listBundleVersions({did: session.did, session, xrpc, rkey: r.rkey}).catch(() => [])).length + 1 : 0;
-      effect = found ? `replaces version ${n}` : "new";
+      effect = found === undefined ? "your repository did not answer: the write will stop" : found ? `replaces version ${n}` : "new";
     } else if (r.collection === "com.lopecode.bundle.version") {
-      if (!found) continue; // a snapshot of the bundle before, made only when there is one
+      if (found === null) continue; // a snapshot of the bundle before, made only when there is one
       effect = "keeps the version it replaces";
     } else if (r.collection === "site.standard.publication") effect = "your site's entry, if it changed";
     else if (r.collection === "site.standard.document") effect = found?.value.stdDocUri ? "replaces the page's entry" : "new";
@@ -46322,7 +46322,10 @@ const _atb_11 = function _runRequest(sessionStore,canStore,allowSessions,withPer
     return {cid: saved.cid, savedAt: saved.savedAt, repo: me.did};
   }
   const rkey = data.rkey, title = String(data.title || rkey), description = String(data.description || "");
-  const files = await extractFiles(data.html), prior = await getRecord(`at://${session.did}/com.lopecode.bundle/${rkey}`).catch(() => null);
+  const files = await extractFiles(data.html), prior = await getRecord(`at://${session.did}/com.lopecode.bundle/${rkey}`).catch((e) => {
+    if (/40[04]|NotFound/.test(e.message)) return null;
+    throw Object.assign(new Error(`Your repository did not answer (${e.message}), so the page before is unknown. Nothing was written.`), {code: "Unread"}); // a publish with no prior keeps no version of it
+  });
   const known = await identityOf(session.did).then(({pds}) => knownCidsFromPds({pds, did: session.did})).catch(() => null);
   const scopes = ["repo:com.lopecode.bundle", "repo:com.lopecode.bundle.version", "repo:site.standard.publication", "repo:site.standard.document", "blob:*/*"];
   const result = await withPermission({session, scopes, popup}, async ({session: s, xrpc: x}) => {

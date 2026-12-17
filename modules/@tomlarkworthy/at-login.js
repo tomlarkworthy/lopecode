@@ -689,9 +689,10 @@ const _12tjl53 = function _xrpc(dpopKeyStore,storage,dpopFetch,URLSearchParams,O
         return callOnce(session.accessJwt);
     };
 };
-const _1kwp0ps = function _startOAuth(resolvePds,discoverAuthServer,dpopKeyStore,pkce,base64url,OAUTH,URLSearchParams,dpopFetch)
+const _1kwp0ps = function _startOAuth(resolvePds,discoverAuthServer,dpopKeyStore,pkce,base64url,OAUTH,URLSearchParams,dpopFetch,signInRefused)
 {
     return async (handle, opts = {}) => {
+        if (signInRefused) throw new Error(signInRefused);
         if (!handle)
             throw new Error('Handle required for OAuth login');
         // Lowercase: the auth server matches login_hint against its accounts verbatim.
@@ -1065,7 +1066,22 @@ const _1gzy5x4 = function _OAUTH(){return(
 const _1ham9hq = function _SESSION_KEY(){return(
 'atproto.session.v1'
 )};
-const _1ezww3k = function _storage(safeStorage,SESSION_KEY)
+const _atlsra = function _signInRefusedAt() {return(
+// A *.sandbox-lopecode.com page runs a notebook opened for editing: no sign-in is made or kept beside it.
+(hostname) => /\.sandbox-lopecode\.com$/.test(String(hostname).toLowerCase().replace(/\.$/, "")) ? "Sign-in is not offered on a sandbox-lopecode.com page, which runs a notebook opened for editing. Sign in on lopecode.com." : null
+)};
+const _atlsir = function _signInRefused(signInRefusedAt) {return(
+signInRefusedAt(globalThis.location?.hostname ?? "") // not the location builtin: at-login also runs headless (CI publish), where it is absent
+)};
+const _atltsr = function _test_signInRefused_on_a_sandbox_page_only(signInRefusedAt)
+{
+    for (const h of ["k3x7q2m4abcde.sandbox-lopecode.com", "K3X7Q2M4ABCDE.SANDBOX-LOPECODE.COM", "a.sandbox-lopecode.com."])
+        if (!signInRefusedAt(h)) throw new Error("not refused on " + h);
+    for (const h of ["lopecode.com", "larkworthy-bsky-social.lopecode.com", "localhost", "", "sandbox-lopecode.com.evil.test", "notsandbox-lopecode.com"])
+        if (signInRefusedAt(h)) throw new Error("refused on " + h);
+    return "3 refused, 6 offered";
+};
+const _1ezww3k = function _storage(safeStorage,SESSION_KEY,signInRefused)
 {
     return {
         // safeStorage is the renamed import from @mbostock/safe-local-storage —
@@ -1112,6 +1128,7 @@ const _1ezww3k = function _storage(safeStorage,SESSION_KEY)
             return null;
         },
         save(session) {
+            if (signInRefused) throw new Error(signInRefused);
             safeStorage.setItem(SESSION_KEY, JSON.stringify(session));
         },
         // The last handle that signed in. Kept apart from the session so
@@ -1139,8 +1156,9 @@ const _1ezww3k = function _storage(safeStorage,SESSION_KEY)
     };
 };
 
-const _apwsess = function _createAppPasswordSession(resolvePds,fetch,storage) {return(
+const _apwsess = function _createAppPasswordSession(resolvePds,fetch,storage,signInRefused) {return(
 async ({ identifier, password, persist = false } = {}) => {
+    if (signInRefused) throw new Error(signInRefused);
     // Headless/app-password login: builds the same session shape the widget
     // does. authType is load-bearing \u2014 xrpc branches on !== 'oauth'.
     if (!identifier || !password)
@@ -1364,7 +1382,7 @@ export default function define(runtime, observer) {
   $def("_1rr72v2", null, ["md"], _1rr72v2);  
   $def("_h9oife", null, ["currentSession","htl","Inputs","ensureScopes"], _h9oife);  
   $def("_12tjl53", "xrpc", ["dpopKeyStore","storage","dpopFetch","URLSearchParams","OAUTH","mutable currentSession"], _12tjl53);  
-  $def("_1kwp0ps", "startOAuth", ["resolvePds","discoverAuthServer","dpopKeyStore","pkce","base64url","OAUTH","URLSearchParams","dpopFetch"], _1kwp0ps);  
+  $def("_1kwp0ps", "startOAuth", ["resolvePds","discoverAuthServer","dpopKeyStore","pkce","base64url","OAUTH","URLSearchParams","dpopFetch","signInRefused"], _1kwp0ps);  
   $def("_1f7wrv0", "ensureScopes", ["currentSession","startOAuth","storage","mutable currentSession"], _1f7wrv0);  
   $def("_1btf4wd", "discoverAuthServer", [], _1btf4wd);  
   $def("_wk6fyi", "dpopFetch", ["makeDPoP"], _wk6fyi);  
@@ -1374,8 +1392,11 @@ export default function define(runtime, observer) {
   $def("_xhwjxa", "base64url", [], _xhwjxa);  
   $def("_1gzy5x4", "OAUTH", [], _1gzy5x4);  
   $def("_1ham9hq", "SESSION_KEY", [], _1ham9hq);  
-  $def("_1ezww3k", "storage", ["safeStorage","SESSION_KEY"], _1ezww3k);
-  $def("_apwsess", "createAppPasswordSession", ["resolvePds","fetch","storage"], _apwsess);  
+  $def("_atlsra", "signInRefusedAt", [], _atlsra);
+  $def("_atlsir", "signInRefused", ["signInRefusedAt"], _atlsir);
+  $def("_atltsr", "test_signInRefused_on_a_sandbox_page_only", ["signInRefusedAt"], _atltsr);
+  $def("_1ezww3k", "storage", ["safeStorage","SESSION_KEY","signInRefused"], _1ezww3k);
+  $def("_apwsess", "createAppPasswordSession", ["resolvePds","fetch","storage","signInRefused"], _apwsess);  
   $def("_parsehdl", "parseHandleInput", [], _parsehdl);
   $def("_srchact", "searchActors", [], _srchact);
   $def("_loginerr", "describeLoginError", [], _loginerr);

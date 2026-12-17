@@ -161,7 +161,9 @@ We also want to capture any future changes and save them for git. We have to be 
    tag definition with provenance (historical timestamp, source: git)
 3. Scan git message history to figure out the git sourced change log (including historical timestamps).
 4. *add a listener for *new changes* made to the runtime
-   - on change, commit to git, if it did not come from git`
+   - on change, commit to git, if it did not come from git
+
+A module can load after boot, as a notebook opened into the page does. Its changes are recorded under its name, and they are replayed when it appears: replay runs again whenever a module is added, for the new modules only. A change whose module never appears on the page is not replayed and stays in the history; it is not put into another module.`
 )};
 const _i8mm9n = function _10(md){return(
 md`## Persistent Variable IDs
@@ -406,17 +408,18 @@ class GitEntry {
 const _yngfrp = function _replay_pid_map(){return(
 new Map()
 )};
-const _19c2k49 = function _replayGitEntries(modules,getVariableByPersistentId,runtime,replay_pid_map,GitEntry,realize,tag,historyUtils){return(
+const _19c2k49 = function _replayGitEntries(modules,getVariableByPersistentId,runtime,replay_pid_map,GitEntry,realize,tag,historyUtils,liveModules){return(
 async function replayGitEntries(gitEntries, {
   defaultModule = 'main',
   target = runtime
 } = {}) {
   const entries = Array.isArray(gitEntries) ? gitEntries : [];
   const moduleByName = new Map();
-  if (modules instanceof Map)
-    for (const [m, meta] of modules)
-      if (meta?.name)
-        moduleByName.set(meta.name, m);
+  for (const map of [liveModules?.value, modules]) // the live map first: it has modules loaded after boot
+    if (map instanceof Map)
+      for (const [m, meta] of map)
+        if (meta?.name && !moduleByName.has(meta.name))
+          moduleByName.set(meta.name, m);
   const defaultRuntimeModule = moduleByName.get(defaultModule) ?? moduleByName.get('main') ?? (modules instanceof Map ? modules.keys().next().value : null) ?? null;
   const ensureVariable = (pid, moduleName) => {
     const existing = getVariableByPersistentId(pid, target) ?? replay_pid_map.get(pid) ?? null;
@@ -425,6 +428,14 @@ async function replayGitEntries(gitEntries, {
         variable: existing,
         created: false,
         module: null
+      };
+    // a module loaded after boot (an opened notebook) is not here yet: wait for the replay that runs when it is, rather than file its cell elsewhere
+    if (moduleName !== defaultModule && !moduleByName.has(moduleName) && modules instanceof Map && target === runtime)
+      return {
+        variable: null,
+        created: false,
+        module: null,
+        reason: 'module not loaded'
       };
     const mod = moduleByName.get(moduleName) ?? defaultRuntimeModule;
     if (!mod)
@@ -595,7 +606,7 @@ async function replayGitEntries(gitEntries, {
 }
 )};
 const _7hpmkx = function _replayGitCommits(config,parseGitMessage,moduleBaseHash,GitEntry,replayGitEntries){return(
-async function replayGitCommits(commits, {repo = config?.repo, branch = config?.branch, order = 'oldest-first'} = {}) {
+async function replayGitCommits(commits, {repo = config?.repo, branch = config?.branch, order = 'oldest-first', only = null} = {}) {
   const list = Array.isArray(commits) ? commits : [];
   const ordered = order === 'newest-first' ? list.slice() : order === 'oldest-first' ? list.slice().reverse() : list.slice();
   const entries = [];
@@ -621,6 +632,8 @@ async function replayGitCommits(commits, {repo = config?.repo, branch = config?.
     const ts = tsSec == null ? null : tsSec * 1000;
     for (const p of byPid.values()) {
       const moduleName = p.module ?? 'main';
+      if (only && !only.has(moduleName))
+        continue;
       if (baseHashes && baseHashes[moduleName]) {
         const currentHash = moduleBaseHash(moduleName);
         if (!currentHash || currentHash !== baseHashes[moduleName]) {
@@ -647,14 +660,24 @@ async function replayGitCommits(commits, {repo = config?.repo, branch = config?.
   return replayGitEntries(entries);
 }
 )};
-const _1ail6g2 = function _replay_git(isOnObservableCom,modules,replayGitCommits,relevant_git_commits)
+const _1ail6g2 = async function _replay_git(isOnObservableCom,modules,replayGitCommits,relevant_git_commits,currentModules,replayedModules)
 {
   if (isOnObservableCom())
     return [];
   // doesn't work on Observablehq
   modules;
-  return replayGitCommits(relevant_git_commits, { order: 'oldest-first' });
+  // runs again when a module is added (an opened notebook): replay only modules not replayed before, since a replay redefines every cell it names.
+  // Marked before the await, so a run that starts while this one is busy does not replay them again.
+  const only = new Set([...currentModules.values()].map(m => m?.name).filter(name => name && !replayedModules.has(name)));
+  if (only.size === 0)
+    return [];
+  for (const name of only)
+    replayedModules.add(name);
+  return replayGitCommits(relevant_git_commits, { order: 'oldest-first', only });
 };
+const _lchrpm = function _replayedModules(){return(
+new Set()
+)};
 const _1rm7oy4 = function _21(md){return(
 md`## IndexDB State Explorer`
 )};
@@ -1414,6 +1437,18 @@ const _lchtnm = async function _test_replay_keeps_an_unnamed_cell_unnamed(GitEnt
   }
   return 'unnamed';
 };
+const _lchtwm = async function _test_replay_waits_for_a_module_that_is_not_loaded(GitEntry,replayGitEntries,runtime)
+{
+  // a cell of a module that is not on the page yet is not made in another module
+  const pid = '_t' + Math.random().toString(36).slice(2), before = runtime._variables.size;
+  const entry = Object.assign(new GitEntry({ repo: '/test', branch: 'test', oid: 'test', pid, module: '@test/not-loaded-' + pid }),
+    { __loaded: { _name: 'stray', _inputs: [], _definition: "() => 'stray'" } });
+  const [result] = await replayGitEntries([entry]);
+  const made = [...runtime._variables].filter((v) => v.pid === pid);
+  for (const v of made) v.delete();
+  if (result.ok || made.length) throw new Error(`replayed into another module: ${ JSON.stringify(result) }, ${ made.length } made`);
+  return result.reason;
+};
 const _lchtfa = async function _test_replay_skips_a_builtin_and_survives_an_unreadable_entry(GitEntry,replayGitEntries,runtime)
 {
   const target = new runtime.constructor(), v = target.module().variable();
@@ -1532,7 +1567,7 @@ const _qu2y2k = function _historyUtils(){return(
   }
 }
 )};
-const _5czkc4 = function _change_listener(runtime,$0,persistentId,historyUtils,$1,read,onCodeChange,playback_suspend,identity,modules,$2,Event,invalidation)
+const _5czkc4 = function _change_listener(runtime,$0,persistentId,historyUtils,$1,read,onCodeChange,playback_suspend,identity,modules,$2,Event,invalidation,liveModules)
 {
   // scan the runtime for things that were loaded before we attached the hook
   if (!this) {
@@ -1564,7 +1599,7 @@ const _5czkc4 = function _change_listener(runtime,$0,persistentId,historyUtils,$
       return;
     const pid = persistentId(v);
     const module = v._module;
-    const moduleName = modules.get(module)?.name || 'unknown';
+    const moduleName = (liveModules.value.get(module) ?? modules.get(module))?.name || [...(runtime.mains ?? [])].find(([, m]) => m === module)?.[0] || 'unknown'; // a module loaded after boot is in the live map, or a main before the map catches up
     const prov = inferProvenance(variable, previous);
     const source = prov?.source ?? 'runtime';
     // playback replays existing history; never record it as a fresh change
@@ -2071,13 +2106,14 @@ const _sjnusq = function _playback(history,html,applyHistoryState,Event,invalida
   return form;
 };
 const _x7pc8l = (G, _) => G.input(_);
-const _ncb8n9 = function _applyHistoryState(modules,playback_suspend,history,initial_state,getVariableByPersistentId,runtime,replay_pid_map,realize,tag,historyUtils)
+const _ncb8n9 = function _applyHistoryState(modules,playback_suspend,history,initial_state,getVariableByPersistentId,runtime,replay_pid_map,realize,tag,historyUtils,liveModules)
 {
   const moduleByName = new Map();
-  if (modules instanceof Map)
-    for (const [m, meta] of modules)
-      if (meta?.name)
-        moduleByName.set(meta.name, m);
+  for (const map of [liveModules?.value, modules])
+    if (map instanceof Map)
+      for (const [m, meta] of map)
+        if (meta?.name && !moduleByName.has(meta.name))
+          moduleByName.set(meta.name, m);
   const defaultMod = moduleByName.get('main') ?? (modules instanceof Map ? modules.keys().next().value : null) ?? null;
   // Reconstruct notebook state after the first `index` recorded changes, from the
   // history log + initial_state base snapshots. Entries carry no `previous` field,
@@ -2117,7 +2153,8 @@ const _ncb8n9 = function _applyHistoryState(modules,playback_suspend,history,ini
       if (!snap)
         continue;
       if (!v) {
-        const mod = moduleByName.get((last ?? first)?.module ?? 'main') ?? defaultMod;
+        const named = (last ?? first)?.module;
+        const mod = named && named !== 'main' && named !== 'unknown' ? moduleByName.get(named) : defaultMod; // a module not on the page is skipped, not filled into another
         if (!mod)
           continue;
         replay_pid_map.set(pid, v = mod.variable());
@@ -2174,9 +2211,10 @@ export default function define(runtime, observer) {
   $def("_1j8x1tu", "parseGitMessage", [], _1j8x1tu);  
   $def("_1r7lx5s", "GitEntry", ["ensure_repo","git","fs"], _1r7lx5s);  
   $def("_yngfrp", "replay_pid_map", [], _yngfrp);  
-  $def("_19c2k49", "replayGitEntries", ["modules","getVariableByPersistentId","runtime","replay_pid_map","GitEntry","realize","tag","historyUtils"], _19c2k49);  
+  $def("_19c2k49", "replayGitEntries", ["modules","getVariableByPersistentId","runtime","replay_pid_map","GitEntry","realize","tag","historyUtils","viewof currentModules"], _19c2k49);  
   $def("_7hpmkx", "replayGitCommits", ["config","parseGitMessage","moduleBaseHash","GitEntry","replayGitEntries"], _7hpmkx);  
-  $def("_1ail6g2", "replay_git", ["isOnObservableCom","modules","replayGitCommits","relevant_git_commits"], _1ail6g2);  
+  $def("_1ail6g2", "replay_git", ["isOnObservableCom","modules","replayGitCommits","relevant_git_commits","currentModules","replayedModules"], _1ail6g2);
+  $def("_lchrpm", "replayedModules", [], _lchrpm);  
   $def("_1rm7oy4", null, ["md"], _1rm7oy4);  
   $def("_m77twl", null, ["Inputs","exportToZip","fs","config","getCompactISODate"], _m77twl);  
   $def("_1ax2z4b", "repos", ["listRepos"], _1ax2z4b);  
@@ -2212,11 +2250,12 @@ export default function define(runtime, observer) {
   $def("_lh9ssh", "config", ["ensure_branch","adoptLegacyDrafts"], _lh9ssh);  
   $def("_lchadp", "adoptLegacyDrafts", ["fs","git","ensure_repo"], _lchadp);  
   $def("_lchtnm", "test_replay_keeps_an_unnamed_cell_unnamed", ["GitEntry","replayGitEntries","runtime"], _lchtnm);
+  $def("_lchtwm", "test_replay_waits_for_a_module_that_is_not_loaded", ["GitEntry","replayGitEntries","runtime"], _lchtwm);
   $def("_lchtfa", "test_replay_skips_a_builtin_and_survives_an_unreadable_entry", ["GitEntry","replayGitEntries","runtime"], _lchtfa);
   $def("_lchtbi", "test_isBuiltin_tells_a_builtin_from_a_cell", ["historyUtils","runtime"], _lchtbi);
   $def("_lchtst", "test_adoptLegacyDrafts", ["adoptLegacyDrafts","commit_changes","listCommits","git","fs"], _lchtst);  
   $def("_qu2y2k", "historyUtils", [], _qu2y2k);  
-  $def("_5czkc4", "change_listener", ["runtime","viewof initial_state","persistentId","historyUtils","viewof module_load_time","read","onCodeChange","playback_suspend","identity","modules","viewof history","Event","invalidation"], _5czkc4);  
+  $def("_5czkc4", "change_listener", ["runtime","viewof initial_state","persistentId","historyUtils","viewof module_load_time","read","onCodeChange","playback_suspend","identity","modules","viewof history","Event","invalidation","viewof currentModules"], _5czkc4);  
   $def("_1gmcocx", null, ["Inputs","history"], _1gmcocx);  
   $def("_ztvqq8", null, ["md"], _ztvqq8);  
   $def("_1klmxot", "commit_watermarks", [], _1klmxot);  
@@ -2255,10 +2294,12 @@ export default function define(runtime, observer) {
   main.define("git", ["module @tomlarkworthy/isomorphic-git-1-30-1", "@variable"], (_, v) => v.import("git", _));  
   main.define("http", ["module @tomlarkworthy/isomorphic-git-1-30-1", "@variable"], (_, v) => v.import("http", _));  
   main.define("JSZip", ["module @tomlarkworthy/jszip-3-10-1", "@variable"], (_, v) => v.import("JSZip", _));  
-  main.define("moduleMap", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("moduleMap", _));  
+  main.define("moduleMap", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("moduleMap", _));
+  main.define("viewof currentModules", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("viewof currentModules", _));
+  main.define("currentModules", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("currentModules", _));  
   $def("_sjnusq", "viewof playback", ["history","html","applyHistoryState","Event","invalidation"], _sjnusq);  
   $def("_x7pc8l", "playback", ["Generators","viewof playback"], _x7pc8l);  
-  $def("_ncb8n9", "applyHistoryState", ["modules","playback_suspend","history","initial_state","getVariableByPersistentId","runtime","replay_pid_map","realize","tag","historyUtils"], _ncb8n9);  
+  $def("_ncb8n9", "applyHistoryState", ["modules","playback_suspend","history","initial_state","getVariableByPersistentId","runtime","replay_pid_map","realize","tag","historyUtils","viewof currentModules"], _ncb8n9);  
   $def("_v5cr66", "playback_suspend", [], _v5cr66);
   return main;
 }

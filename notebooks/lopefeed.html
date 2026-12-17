@@ -21194,8 +21194,7 @@ export default function define(runtime, observer) {
 <script id="@tomlarkworthy/local-change-history" 
   type="text/plain"
   data-mime="application/javascript"
->
-const _1f8tza = function _1(md){return(
+>const _1f8tza = function _1(md){return(
 md`# Local Change History
 
 `
@@ -21358,7 +21357,9 @@ We also want to capture any future changes and save them for git. We have to be 
    tag definition with provenance (historical timestamp, source: git)
 3. Scan git message history to figure out the git sourced change log (including historical timestamps).
 4. *add a listener for *new changes* made to the runtime
-   - on change, commit to git, if it did not come from git`
+   - on change, commit to git, if it did not come from git
+
+A module can load after boot, as a notebook opened into the page does. Its changes are recorded under its name, and they are replayed when it appears: replay runs again whenever a module is added, for the new modules only. A change whose module never appears on the page is not replayed and stays in the history; it is not put into another module.`
 )};
 const _i8mm9n = function _10(md){return(
 md`## Persistent Variable IDs
@@ -21603,17 +21604,18 @@ class GitEntry {
 const _yngfrp = function _replay_pid_map(){return(
 new Map()
 )};
-const _19c2k49 = function _replayGitEntries(modules,getVariableByPersistentId,runtime,replay_pid_map,GitEntry,realize,tag,historyUtils){return(
+const _19c2k49 = function _replayGitEntries(modules,getVariableByPersistentId,runtime,replay_pid_map,GitEntry,realize,tag,historyUtils,liveModules){return(
 async function replayGitEntries(gitEntries, {
   defaultModule = 'main',
   target = runtime
 } = {}) {
   const entries = Array.isArray(gitEntries) ? gitEntries : [];
   const moduleByName = new Map();
-  if (modules instanceof Map)
-    for (const [m, meta] of modules)
-      if (meta?.name)
-        moduleByName.set(meta.name, m);
+  for (const map of [liveModules?.value, modules]) // the live map first: it has modules loaded after boot
+    if (map instanceof Map)
+      for (const [m, meta] of map)
+        if (meta?.name && !moduleByName.has(meta.name))
+          moduleByName.set(meta.name, m);
   const defaultRuntimeModule = moduleByName.get(defaultModule) ?? moduleByName.get('main') ?? (modules instanceof Map ? modules.keys().next().value : null) ?? null;
   const ensureVariable = (pid, moduleName) => {
     const existing = getVariableByPersistentId(pid, target) ?? replay_pid_map.get(pid) ?? null;
@@ -21622,6 +21624,14 @@ async function replayGitEntries(gitEntries, {
         variable: existing,
         created: false,
         module: null
+      };
+    // a module loaded after boot (an opened notebook) is not here yet: wait for the replay that runs when it is, rather than file its cell elsewhere
+    if (moduleName !== defaultModule && !moduleByName.has(moduleName) && modules instanceof Map && target === runtime)
+      return {
+        variable: null,
+        created: false,
+        module: null,
+        reason: 'module not loaded'
       };
     const mod = moduleByName.get(moduleName) ?? defaultRuntimeModule;
     if (!mod)
@@ -21792,7 +21802,7 @@ async function replayGitEntries(gitEntries, {
 }
 )};
 const _7hpmkx = function _replayGitCommits(config,parseGitMessage,moduleBaseHash,GitEntry,replayGitEntries){return(
-async function replayGitCommits(commits, {repo = config?.repo, branch = config?.branch, order = 'oldest-first'} = {}) {
+async function replayGitCommits(commits, {repo = config?.repo, branch = config?.branch, order = 'oldest-first', only = null} = {}) {
   const list = Array.isArray(commits) ? commits : [];
   const ordered = order === 'newest-first' ? list.slice() : order === 'oldest-first' ? list.slice().reverse() : list.slice();
   const entries = [];
@@ -21818,6 +21828,8 @@ async function replayGitCommits(commits, {repo = config?.repo, branch = config?.
     const ts = tsSec == null ? null : tsSec * 1000;
     for (const p of byPid.values()) {
       const moduleName = p.module ?? 'main';
+      if (only && !only.has(moduleName))
+        continue;
       if (baseHashes && baseHashes[moduleName]) {
         const currentHash = moduleBaseHash(moduleName);
         if (!currentHash || currentHash !== baseHashes[moduleName]) {
@@ -21844,14 +21856,24 @@ async function replayGitCommits(commits, {repo = config?.repo, branch = config?.
   return replayGitEntries(entries);
 }
 )};
-const _1ail6g2 = function _replay_git(isOnObservableCom,modules,replayGitCommits,relevant_git_commits)
+const _1ail6g2 = async function _replay_git(isOnObservableCom,modules,replayGitCommits,relevant_git_commits,currentModules,replayedModules)
 {
   if (isOnObservableCom())
     return [];
   // doesn't work on Observablehq
   modules;
-  return replayGitCommits(relevant_git_commits, { order: 'oldest-first' });
+  // runs again when a module is added (an opened notebook): replay only modules not replayed before, since a replay redefines every cell it names.
+  // Marked before the await, so a run that starts while this one is busy does not replay them again.
+  const only = new Set([...currentModules.values()].map(m => m?.name).filter(name => name && !replayedModules.has(name)));
+  if (only.size === 0)
+    return [];
+  for (const name of only)
+    replayedModules.add(name);
+  return replayGitCommits(relevant_git_commits, { order: 'oldest-first', only });
 };
+const _lchrpm = function _replayedModules(){return(
+new Set()
+)};
 const _1rm7oy4 = function _21(md){return(
 md`## IndexDB State Explorer`
 )};
@@ -22611,6 +22633,18 @@ const _lchtnm = async function _test_replay_keeps_an_unnamed_cell_unnamed(GitEnt
   }
   return 'unnamed';
 };
+const _lchtwm = async function _test_replay_waits_for_a_module_that_is_not_loaded(GitEntry,replayGitEntries,runtime)
+{
+  // a cell of a module that is not on the page yet is not made in another module
+  const pid = '_t' + Math.random().toString(36).slice(2), before = runtime._variables.size;
+  const entry = Object.assign(new GitEntry({ repo: '/test', branch: 'test', oid: 'test', pid, module: '@test/not-loaded-' + pid }),
+    { __loaded: { _name: 'stray', _inputs: [], _definition: "() => 'stray'" } });
+  const [result] = await replayGitEntries([entry]);
+  const made = [...runtime._variables].filter((v) => v.pid === pid);
+  for (const v of made) v.delete();
+  if (result.ok || made.length) throw new Error(`replayed into another module: ${ JSON.stringify(result) }, ${ made.length } made`);
+  return result.reason;
+};
 const _lchtfa = async function _test_replay_skips_a_builtin_and_survives_an_unreadable_entry(GitEntry,replayGitEntries,runtime)
 {
   const target = new runtime.constructor(), v = target.module().variable();
@@ -22729,7 +22763,7 @@ const _qu2y2k = function _historyUtils(){return(
   }
 }
 )};
-const _5czkc4 = function _change_listener(runtime,$0,persistentId,historyUtils,$1,read,onCodeChange,playback_suspend,identity,modules,$2,Event,invalidation)
+const _5czkc4 = function _change_listener(runtime,$0,persistentId,historyUtils,$1,read,onCodeChange,playback_suspend,identity,modules,$2,Event,invalidation,liveModules)
 {
   // scan the runtime for things that were loaded before we attached the hook
   if (!this) {
@@ -22761,7 +22795,7 @@ const _5czkc4 = function _change_listener(runtime,$0,persistentId,historyUtils,$
       return;
     const pid = persistentId(v);
     const module = v._module;
-    const moduleName = modules.get(module)?.name || 'unknown';
+    const moduleName = (liveModules.value.get(module) ?? modules.get(module))?.name || [...(runtime.mains ?? [])].find(([, m]) => m === module)?.[0] || 'unknown'; // a module loaded after boot is in the live map, or a main before the map catches up
     const prov = inferProvenance(variable, previous);
     const source = prov?.source ?? 'runtime';
     // playback replays existing history; never record it as a fresh change
@@ -23268,13 +23302,14 @@ const _sjnusq = function _playback(history,html,applyHistoryState,Event,invalida
   return form;
 };
 const _x7pc8l = (G, _) => G.input(_);
-const _ncb8n9 = function _applyHistoryState(modules,playback_suspend,history,initial_state,getVariableByPersistentId,runtime,replay_pid_map,realize,tag,historyUtils)
+const _ncb8n9 = function _applyHistoryState(modules,playback_suspend,history,initial_state,getVariableByPersistentId,runtime,replay_pid_map,realize,tag,historyUtils,liveModules)
 {
   const moduleByName = new Map();
-  if (modules instanceof Map)
-    for (const [m, meta] of modules)
-      if (meta?.name)
-        moduleByName.set(meta.name, m);
+  for (const map of [liveModules?.value, modules])
+    if (map instanceof Map)
+      for (const [m, meta] of map)
+        if (meta?.name && !moduleByName.has(meta.name))
+          moduleByName.set(meta.name, m);
   const defaultMod = moduleByName.get('main') ?? (modules instanceof Map ? modules.keys().next().value : null) ?? null;
   // Reconstruct notebook state after the first `index` recorded changes, from the
   // history log + initial_state base snapshots. Entries carry no `previous` field,
@@ -23314,7 +23349,8 @@ const _ncb8n9 = function _applyHistoryState(modules,playback_suspend,history,ini
       if (!snap)
         continue;
       if (!v) {
-        const mod = moduleByName.get((last ?? first)?.module ?? 'main') ?? defaultMod;
+        const named = (last ?? first)?.module;
+        const mod = named && named !== 'main' && named !== 'unknown' ? moduleByName.get(named) : defaultMod; // a module not on the page is skipped, not filled into another
         if (!mod)
           continue;
         replay_pid_map.set(pid, v = mod.variable());
@@ -23371,9 +23407,10 @@ export default function define(runtime, observer) {
   $def("_1j8x1tu", "parseGitMessage", [], _1j8x1tu);  
   $def("_1r7lx5s", "GitEntry", ["ensure_repo","git","fs"], _1r7lx5s);  
   $def("_yngfrp", "replay_pid_map", [], _yngfrp);  
-  $def("_19c2k49", "replayGitEntries", ["modules","getVariableByPersistentId","runtime","replay_pid_map","GitEntry","realize","tag","historyUtils"], _19c2k49);  
+  $def("_19c2k49", "replayGitEntries", ["modules","getVariableByPersistentId","runtime","replay_pid_map","GitEntry","realize","tag","historyUtils","viewof currentModules"], _19c2k49);  
   $def("_7hpmkx", "replayGitCommits", ["config","parseGitMessage","moduleBaseHash","GitEntry","replayGitEntries"], _7hpmkx);  
-  $def("_1ail6g2", "replay_git", ["isOnObservableCom","modules","replayGitCommits","relevant_git_commits"], _1ail6g2);  
+  $def("_1ail6g2", "replay_git", ["isOnObservableCom","modules","replayGitCommits","relevant_git_commits","currentModules","replayedModules"], _1ail6g2);
+  $def("_lchrpm", "replayedModules", [], _lchrpm);  
   $def("_1rm7oy4", null, ["md"], _1rm7oy4);  
   $def("_m77twl", null, ["Inputs","exportToZip","fs","config","getCompactISODate"], _m77twl);  
   $def("_1ax2z4b", "repos", ["listRepos"], _1ax2z4b);  
@@ -23409,11 +23446,12 @@ export default function define(runtime, observer) {
   $def("_lh9ssh", "config", ["ensure_branch","adoptLegacyDrafts"], _lh9ssh);  
   $def("_lchadp", "adoptLegacyDrafts", ["fs","git","ensure_repo"], _lchadp);  
   $def("_lchtnm", "test_replay_keeps_an_unnamed_cell_unnamed", ["GitEntry","replayGitEntries","runtime"], _lchtnm);
+  $def("_lchtwm", "test_replay_waits_for_a_module_that_is_not_loaded", ["GitEntry","replayGitEntries","runtime"], _lchtwm);
   $def("_lchtfa", "test_replay_skips_a_builtin_and_survives_an_unreadable_entry", ["GitEntry","replayGitEntries","runtime"], _lchtfa);
   $def("_lchtbi", "test_isBuiltin_tells_a_builtin_from_a_cell", ["historyUtils","runtime"], _lchtbi);
   $def("_lchtst", "test_adoptLegacyDrafts", ["adoptLegacyDrafts","commit_changes","listCommits","git","fs"], _lchtst);  
   $def("_qu2y2k", "historyUtils", [], _qu2y2k);  
-  $def("_5czkc4", "change_listener", ["runtime","viewof initial_state","persistentId","historyUtils","viewof module_load_time","read","onCodeChange","playback_suspend","identity","modules","viewof history","Event","invalidation"], _5czkc4);  
+  $def("_5czkc4", "change_listener", ["runtime","viewof initial_state","persistentId","historyUtils","viewof module_load_time","read","onCodeChange","playback_suspend","identity","modules","viewof history","Event","invalidation","viewof currentModules"], _5czkc4);  
   $def("_1gmcocx", null, ["Inputs","history"], _1gmcocx);  
   $def("_ztvqq8", null, ["md"], _ztvqq8);  
   $def("_1klmxot", "commit_watermarks", [], _1klmxot);  
@@ -23452,10 +23490,12 @@ export default function define(runtime, observer) {
   main.define("git", ["module @tomlarkworthy/isomorphic-git-1-30-1", "@variable"], (_, v) => v.import("git", _));  
   main.define("http", ["module @tomlarkworthy/isomorphic-git-1-30-1", "@variable"], (_, v) => v.import("http", _));  
   main.define("JSZip", ["module @tomlarkworthy/jszip-3-10-1", "@variable"], (_, v) => v.import("JSZip", _));  
-  main.define("moduleMap", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("moduleMap", _));  
+  main.define("moduleMap", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("moduleMap", _));
+  main.define("viewof currentModules", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("viewof currentModules", _));
+  main.define("currentModules", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("currentModules", _));  
   $def("_sjnusq", "viewof playback", ["history","html","applyHistoryState","Event","invalidation"], _sjnusq);  
   $def("_x7pc8l", "playback", ["Generators","viewof playback"], _x7pc8l);  
-  $def("_ncb8n9", "applyHistoryState", ["modules","playback_suspend","history","initial_state","getVariableByPersistentId","runtime","replay_pid_map","realize","tag","historyUtils"], _ncb8n9);  
+  $def("_ncb8n9", "applyHistoryState", ["modules","playback_suspend","history","initial_state","getVariableByPersistentId","runtime","replay_pid_map","realize","tag","historyUtils","viewof currentModules"], _ncb8n9);  
   $def("_v5cr66", "playback_suspend", [], _v5cr66);
   return main;
 }</script>
@@ -44726,7 +44766,9 @@ import {sessionState} from "@tomlarkworthy/session-state"
 
 \`sessionState\` is \`{page, modules}\`. \`page\` is \`{id, from, seen, savedAt}\`: the session, the notebook it started from, and the last save. \`modules\` maps a module name to its origin, \`{uri, cid, blob, cells, when, via}\`: \`uri\` and \`cid\` name the record, \`blob\` the module text, \`cells\` is a digest of its cells, and \`via\` is \`import\`, \`page\`, \`publish\`, \`made\` or \`start\`. A \`made\` origin has nothing else: the module was made in this session and is not published. A \`start\` origin has only \`cells\` and \`texts\`, the hashes its text can have in a record: the module was on the page when the session began and no published version of it is known.
 
-\`sessionRows\` is what is on the page now: \`{id, origin, edited, made, changes, digest, error}\`. \`error\` is there when the origin could not be read. \`made\` is a module made here and not published yet. \`edited\` means a cell changed, and \`changes\` names the cells that differ from the origin. It is empty for an edited module with a \`start\` origin once the page has been saved, because the text it began as is gone.`);};
+\`sessionRows\` is what is on the page now: \`{id, origin, edited, made, changes, digest, error}\`. \`error\` is there when the origin could not be read. \`made\` is a module made here and not published yet. \`edited\` means a cell changed, and \`changes\` names the cells that differ from the origin. It is empty for an edited module with a \`start\` origin once the page has been saved, because the text it began as is gone.
+
+A published notebook is opened for editing by \`?open=at://<did>/com.lopecode.bundle/<rkey>\` in the page's address, only on a page that holds no sign-in: a \`*.sandbox-lopecode.com\` session, or \`localhost\` or a file while nobody is signed in there. On a sandbox host the session is named by the host's label, and the page takes the notebook's title and, unless the reader's address names a layout of its own, its layout. \`openBundle(uri)\` opens without those checks and leaves the title and layout to its caller. It returns \`{title, mains, hash, added, booted, differs}\`: the modules it added, the ones of the notebook's mains it booted, and the modules the page already runs whose text is not the bundle's. Each added module gets the bundle as its origin, \`via: "page"\`, and \`page.from\` names the bundle.`);};
 const _ses_4_0 = function _anonymous(md) {return (md`## The panel`);};
 const _ses_5_0 = function _signInBar(htl,login,quiet) {return ((ui) => htl.html`<div class="ses-bar"><div class="ses-cap">PUBLISH</div><div>Sign in first. Nothing is published until you confirm it in the next step.</div>
   <div class="ses-row">${login("Sign in", {password: true})}${quiet("cancel", () => { ui.selected.clear(); ui.setBar(null); })}</div></div>`);};
@@ -45350,21 +45392,34 @@ const _ses_58_0 = function _sessionRows(Inputs) {return (Inputs.input([]));};
 const _ses_58_1 = (G, _) => G.input(_);
 const _ses_59_0 = function _recorded(Generators,$0) {return (Generators.input($0));};
 const _ses_60_0 = function _loaded(Generators,$0) {return (Generators.input($0));};
-const _ses_61_0 = async function _scanSession(loaded,recorded,last_change,invalidation,Promises,oldOrigins,sessionWork,pageRows,$0,Event) {
+const _ses_61_0 = async function _scanSession(loaded,recorded,last_change,invalidation,Promises,scanClock,oldOrigins,sessionWork,pageRows,$0,Event) {
   loaded; recorded; last_change;
   let stale = false;
   invalidation.then(() => { stale = true; });
   await Promises.delay(300); // an edit arrives as several changes
-  if (stale) return;
-  const old = await oldOrigins();
-  if (stale) return;
-  if (old.length) return void await sessionWork.leave(old); // this cell runs again
-  const rows = await pageRows();
-  if (stale) return;
-  $0.value = rows;
-  $0.dispatchEvent(new Event("input"));
-  return rows.length;
+  const skip = () => stale && Date.now() - scanClock.done < 3000; // a page that never stops changing is still scanned every 3 s
+  if (skip()) return;
+  while (scanClock.busy) await Promise.race([scanClock.busy, Promises.delay(10000)]).then(() => { if (Date.now() - scanClock.started > 10000) scanClock.busy = null; }); // a scan that hangs (a fetch that never answers) does not stop the next
+  if (skip()) return;
+  let release;
+  const mine = scanClock.busy = new Promise((ok) => { release = ok; });
+  scanClock.started = Date.now();
+  const dropped = () => skip() || scanClock.busy !== mine; // given up on after 10 s: a later scan holds the lock
+  try {
+    const old = await oldOrigins();
+    if (dropped()) return;
+    if (old.length) return void await sessionWork.leave(old); // this cell runs again
+    const rows = await pageRows();
+    if (dropped()) return;
+    $0.value = rows;
+    $0.dispatchEvent(new Event("input"));
+    return rows.length;
+  } finally {
+    if (scanClock.busy === mine) { scanClock.done = Date.now(); scanClock.busy = null; }
+    release();
+  }
 };
+const _ses_61_1 = function _scanClock() {return ({done: Date.now(), busy: null});};
 const _ses_62_0 = function _oldOrigins($0,cellsDigest,cellsOfText,textCids) {return (async () => { // the history of changes brings the session state back into a file that was replaced since: what the file has now is no change made here
   const own = document.getElementById("@tomlarkworthy/session-state")?.textContent || "", old = [];
   for (const [id, {via, cells}] of Object.entries($0.value.modules)) {
@@ -45442,6 +45497,67 @@ const _ses_67_0 = function _importFromAtproto(getModuleRecord,newestVersion,acco
   }
   return {imported: Object.keys(got), absent: [...absent]};
 });};
+const _ses_67_1 = function _anonymous(md) {return (md`How an open works: the bundle's modules that the page lacks are added as blocks, and its mains that are not running boot. A module the page already runs keeps the page's copy; it is listed under \`differs\` when its text is not the bundle's, and nothing on the page shows that list yet. A refused or failed \`?open\` is shown in the session panel.`);};
+const _ses_67_2 = function _openBundle(getRecord,parseAtUri,blobText,getBlob,textCids,liveModule,addBlocks,runtime,importShim,cellsDigest,cellsOfText,setOrigins,identityOf,$0,Event) {return (async (uri) => {
+  const {did, collection} = parseAtUri(uri);
+  if (collection !== "com.lopecode.bundle") throw new Error(uri + " is not a published notebook (com.lopecode.bundle)");
+  const record = await getRecord(uri), files = record.value.files;
+  const conf = files.find((f) => f.id === "bootconf.json");
+  const {mains = [], hash = null} = conf ? JSON.parse(await blobText(did, conf.blob.ref.$link)) : {};
+  const isModule = (id) => /^@[^/]+\/[^/]+$/.test(id) || /^d\/[0-9a-f]+$/.test(id);
+  const added = [], differs = [], texts = {};
+  for (const f of files.filter((f) => isModule(f.id))) {
+    const here = document.getElementById(f.id)?.textContent;
+    if (here || liveModule(f.id)) {
+      if (!here || !(await textCids(here)).includes(f.blob.ref.$link)) differs.push(f.id);
+      continue;
+    }
+    const source = texts[f.id] = await blobText(did, f.blob.ref.$link);
+    const attachments = await Promise.all(files.filter((a) => a.id.startsWith(f.id + "/")).map(async (a) =>
+      [{name: decodeURIComponent(a.id.slice(f.id.length + 1)), encoding: a.encoding, blob: {mimeType: a.mimeType}}, await getBlob(did, a.blob.ref.$link)]));
+    addBlocks(f.id, source, attachments);
+    added.push(f.id);
+  }
+  const origins = {};
+  for (const id of added) {
+    const blob = files.find((f) => f.id === id).blob.ref.$link;
+    origins[id] = {uri, cid: record.cid, blob, when: record.value.createdAt, cells: await cellsDigest(await cellsOfText(blob, texts[id])), via: "page"};
+  }
+  setOrigins(origins); // before anything boots, so no scan sees them without one
+  const booted = [];
+  for (const id of mains) if (!liveModule(id) && document.getElementById(id)) { // added now, or carried by the page but not booted
+    runtime.mains.set(id, runtime.module((await importShim("/" + id + ".js?v=4")).default));
+    booted.push(id);
+  }
+  const by = await identityOf(did).then((i) => i.handle, () => did);
+  $0.value = {...$0.value, page: {...$0.value.page, from: {uri, by, label: "@" + by + "/" + parseAtUri(uri).rkey, web: null}}};
+  $0.dispatchEvent(new Event("input"));
+  return {title: record.value.title, mains, hash, added, booted, differs};
+});};
+const _ses_67_5 = function _openHere() {return (({protocol, hostname}, signedIn) => { // where a notebook from ?open may run: a page that holds no sign-in
+  const local = protocol === "file:" || /^(localhost|127\.0\.0\.1)$/.test(hostname) || hostname.endsWith(".localhost");
+  if (local) return signedIn ? {ok: false, why: "This page holds a sign-in, and an opened notebook would run beside it. Sign out here first, or open it on a sandbox-lopecode.com address."} : {ok: true, id: null};
+  const label = hostname.match(/^([2-7a-z]{13})\.sandbox-lopecode\.com$/)?.[1];
+  if (label && protocol === "https:") return {ok: true, id: label}; // the session is named by its origin
+  return {ok: false, why: "A notebook is opened for editing on its own sandbox-lopecode.com address, not on " + hostname + ", where a sign-in may be kept."};
+});};
+const _ses_67_3 = function _openOnLoad(URLSearchParams,location,openHere,openOnce,openBundle,$0,Event,storage,$1) {
+  const fail = (failed) => { $1.value = {...$1.value, failed}; $1.dispatchEvent(new Event("input")); }; // shown in the session panel
+  const uri = new URLSearchParams(location.search).get("open");
+  if (!uri) return null;
+  const here = openHere(location, !!storage.load());
+  if (!here.ok) { fail(here.why); throw new Error(here.why); }
+  if (here.id && !$0.value.page?.id) { $0.value = {...$0.value, page: {...$0.value.page, id: here.id}}; $0.dispatchEvent(new Event("input")); }
+  // this cell runs again whenever an import is redefined, sometimes before the first run is done: the notebook is opened once
+  if (!openOnce.has(uri)) openOnce.set(uri, openBundle(uri).then((opened) => {
+    if (opened.title) document.title = opened.title;
+    const own = JSON.parse(document.getElementById("bootconf.json")?.textContent || "{}").hash;
+    if (opened.hash && (!location.hash || location.hash === own)) location.hash = opened.hash; // a layout of the reader's own is kept
+    return {...opened, uri};
+  }, (e) => { openOnce.delete(uri); fail("The notebook could not be opened: " + e.message); throw e; }));
+  return openOnce.get(uri);
+};
+const _ses_67_4 = function _openOnce() {return (new Map());};
 const _ses_68_0 = function _liveModule(runtime,$0) {return ((id) => runtime.mains?.get(id) ?? [...$0.value.values()].find((m) => m.name === id)?.module);};
 const _ses_69_0 = function _typeOfFile() {return (({name, blob}) => { // published records say octet-stream for every file, and a browser does not draw an SVG of that type
   if (blob.mimeType && blob.mimeType !== "application/octet-stream") return blob.mimeType;
@@ -45602,6 +45718,17 @@ const _ses_90_0 = async function _test_replacement_refuses_a_version_that_lacks_
     return "ok";
   } finally { vars.reverse().forEach((v) => v.delete()); }
 };
+const _ses_92_0 = function _test_openHere_runs_a_notebook_only_where_no_sign_in_is_held(openHere,expect) {return (() => {
+  const at = (url, signedIn = false) => { const {protocol, hostname} = new URL(url); return openHere({protocol, hostname}, signedIn); };
+  expect(at("file:///x/lopefeed.html")).toEqual({ok: true, id: null});
+  expect(at("http://a.localhost:8765/x.html").ok).toBe(true);
+  expect(at("file:///x/lopefeed.html", true).ok).toBe(false);
+  expect(at("http://a.localhost:8765/x.html", true).ok).toBe(false);
+  expect(at("https://k3x7q2m4abcde.sandbox-lopecode.com/")).toEqual({ok: true, id: "k3x7q2m4abcde"});
+  for (const url of ["https://lopecode.com/", "https://larkworthy-bsky-social.lopecode.com/r/atproto", "https://k3x7q2m4abcd.sandbox-lopecode.com/",
+    "http://k3x7q2m4abcde.sandbox-lopecode.com/", "https://k3x7q2m4abcde.sandbox-lopecode.com.evil.test/"]) expect(at(url).ok).toBe(false);
+  return "5 refused";
+})();};
 const _ses_91_0 = function _test_statusOf_says_what_an_action_ran_into(expect,statusOf) {
   for (const f of [{own: false}, {own: true, signedIn: false}]) expect(statusOf({dirty: true, ...f, failed: "No account answers to x."}).text).toMatch(/^No account answers to x\. /);
   return "ok";
@@ -45675,12 +45802,18 @@ export default function define(runtime, observer) {
   $def("_ses_58_1", "sessionRows", ["Generators","viewof sessionRows"], _ses_58_1);
   $def("_ses_59_0", "recorded", ["Generators","viewof sessionState"], _ses_59_0);
   $def("_ses_60_0", "loaded", ["Generators","viewof currentModules"], _ses_60_0);
-  $def("_ses_61_0", "scanSession", ["loaded","recorded","last_change","invalidation","Promises","oldOrigins","sessionWork","pageRows","viewof sessionRows","Event"], _ses_61_0);
+  $def("_ses_61_1", "scanClock", [], _ses_61_1);
+  $def("_ses_61_0", "scanSession", ["loaded","recorded","last_change","invalidation","Promises","scanClock","oldOrigins","sessionWork","pageRows","viewof sessionRows","Event"], _ses_61_0);
   $def("_ses_62_0", "oldOrigins", ["viewof sessionState","cellsDigest","cellsOfText","textCids"], _ses_62_0);
   $def("_ses_63_0", "pageRows", ["viewof currentModules","runtime","viewof sessionState","cellsIn","cellsDigest","diffCells","cellsOfText","blobText","parseAtUri","textCids"], _ses_63_0);
   $def("_ses_64_0", null, ["md"], _ses_64_0);
   $def("_ses_65_0", null, ["md"], _ses_65_0);
   $def("_ses_66_0", "refuseEdited", ["viewof sessionRows"], _ses_66_0);
+  $def("_ses_67_1", null, ["md"], _ses_67_1);
+  $def("_ses_67_2", "openBundle", ["getRecord","parseAtUri","blobText","getBlob","textCids","liveModule","addBlocks","runtime","importShim","cellsDigest","cellsOfText","setOrigins","identityOf","viewof sessionState","Event"], _ses_67_2);
+  $def("_ses_67_4", "openOnce", [], _ses_67_4);
+  $def("_ses_67_5", "openHere", [], _ses_67_5);
+  $def("_ses_67_3", "openOnLoad", ["URLSearchParams","location","openHere","openOnce","openBundle","viewof sessionState","Event","storage","viewof saving"], _ses_67_3);
   $def("_ses_67_0", "importFromAtproto", ["getModuleRecord","newestVersion","account","repositories","refuseEdited","parseAtUri","blobText","getBlob","liveModule","replacement","originOf","addBlocks","changeInPlace","runtime","importShim","setOrigins"], _ses_67_0);
   $def("_ses_68_0", "liveModule", ["runtime","viewof currentModules"], _ses_68_0);
   $def("_ses_69_0", "typeOfFile", [], _ses_69_0);
@@ -45706,6 +45839,7 @@ export default function define(runtime, observer) {
   $def("_ses_88_0", "test_usesOf_finds_imports_that_have_run_and_that_have_not", ["runtime","expect","usesOf"], _ses_88_0);
   $def("_ses_89_0", "test_typeOfFile_reads_the_extension_when_the_record_has_no_type", ["typeOfFile","expect"], _ses_89_0);
   $def("_ses_90_0", "test_replacement_refuses_a_version_that_lacks_a_cell_in_use", ["runtime","expect","replacement"], _ses_90_0);
+  $def("_ses_92_0", "test_openHere_runs_a_notebook_only_where_no_sign_in_is_held", ["openHere","expect"], _ses_92_0);
   $def("_ses_91_0", "test_statusOf_says_what_an_action_ran_into", ["expect","statusOf"], _ses_91_0);
   main.define("module @tomlarkworthy/session-state", [], async () => runtime.module((await import("/@tomlarkworthy/session-state.js?v=4")).default));
   main.define("viewof sessionState", ["module @tomlarkworthy/session-state","@variable"], (_, v) => v.import("viewof sessionState", _));

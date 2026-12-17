@@ -42306,7 +42306,7 @@ You publish from your own site or from a file on your machine. On another author
 
 A change of the order of cells, of an import alone or of a file attachment alone does not start a save. It is in the next one.
 
-A session needs a sign-in that allows private records; until then your edits stay in this browser. The sign-in is in the status, which shows after the first edit (in the tab strip, or at the bottom on a narrow screen), and in **Publish page…**. **Download .html** needs no sign-in, and the file can save to the same session when it is opened from disk.`);};
+A session needs a sign-in that allows private records; until then your edits stay in this browser. The sign-in is in the status, which shows after the first edit (in the tab strip, or at the bottom on a narrow screen), and in **Publish page…**. **Download .html** needs no sign-in, and the file can save to the same session when it is opened from disk; on a page opened with \`?open\` it is the notebook instead (below).`);};
 const _ses_3_0 = function _anonymous(md) {return (md`## Use
 
 Boot this module with the page (list it in \`mains\`). Autosave and the status in the tab strip run only there.
@@ -42316,11 +42316,13 @@ import {sessionRows} from "@tomlarkworthy/session"
 import {sessionState} from "@tomlarkworthy/session-state"
 ~~~
 
-\`sessionState\` is \`{page, modules}\`. \`page\` is \`{id, from, seen, savedAt}\`: the session, the notebook it started from, and the last save. \`modules\` maps a module name to its origin, \`{uri, cid, blob, cells, when, via}\`: \`uri\` and \`cid\` name the record, \`blob\` the module text, \`cells\` is a digest of its cells, and \`via\` is \`import\`, \`page\`, \`publish\`, \`made\` or \`start\`. A \`made\` origin has nothing else: the module was made in this session and is not published. A \`start\` origin has only \`cells\` and \`texts\`, the hashes its text can have in a record: the module was on the page when the session began and no published version of it is known.
+\`sessionState\` is \`{page, modules}\`. \`page\` is \`{id, from, seen, savedAt, differs}\`: the session, the notebook it started from, the last save, and, on a page opened with \`?open\`, the modules the page runs in a version other than the notebook's. \`modules\` maps a module name to its origin, \`{uri, cid, blob, cells, when, via}\`: \`uri\` and \`cid\` name the record, \`blob\` the module text, \`cells\` is a digest of its cells, and \`via\` is \`import\`, \`page\`, \`publish\`, \`made\` or \`start\`. A \`made\` origin has nothing else: the module was made in this session and is not published. A \`start\` origin has only \`cells\` and \`texts\`, the hashes its text can have in a record: the module was on the page when the session began and no published version of it is known.
 
 \`sessionRows\` is what is on the page now: \`{id, origin, edited, made, changes, digest, error}\`. \`error\` is there when the origin could not be read. \`made\` is a module made here and not published yet. \`edited\` means a cell changed, and \`changes\` names the cells that differ from the origin. It is empty for an edited module with a \`start\` origin once the page has been saved, because the text it began as is gone.
 
-A published notebook is opened for editing by \`?open=at://<did>/com.lopecode.bundle/<rkey>\` in the page's address, only on a page that holds no sign-in: a \`*.sandbox-lopecode.com\` session, or \`localhost\` or a file while nobody is signed in there. On a sandbox host the session is named by the host's label, and the page takes the notebook's title and, unless the reader's address names a layout of its own, its layout. \`openBundle(uri)\` opens without those checks and leaves the title and layout to its caller. It returns \`{title, mains, hash, added, booted, differs}\`: the modules it added, the ones of the notebook's mains it booted, and the modules the page already runs whose text is not the bundle's. Each added module gets the bundle as its origin, \`via: "page"\`, and \`page.from\` names the bundle.`);};
+A published notebook is opened for editing by \`?open=at://<did>/com.lopecode.bundle/<rkey>\` in the page's address, only on a page that holds no sign-in: a \`*.sandbox-lopecode.com\` session, or \`localhost\` or a file while nobody is signed in there. On a sandbox host the session is named by the host's label, and the page takes the notebook's title and, unless the reader's address names a layout of its own, its layout. \`openBundle(uri)\` opens without those checks and leaves the title and layout to its caller. It returns \`{title, mains, hash, added, booted, differs}\`: the modules it added, the ones of the notebook's mains it booted, and the modules the page already runs whose text is not the bundle's. Each added module gets the bundle as its origin, \`via: "page"\`, and \`page.from\` names the bundle.
+
+Download .html on such a page gives the notebook, not the editing page: \`forkOfBundle\` takes the bundle's files as published and replaces only the modules changed here, with the new modules they import and the modules made or added (with Add) here; \`assembleFork\` is that choice, without the network. A changed module of the editing page alone, such as the editor, stays out. The title, layout and mains are the bundle's; a made or added module that nothing imports is added to the mains. A page is taken as opened with \`?open\` when \`page.from.opened\` is set, which only \`openBundle\` does. The session's own save still keeps the whole page, since \`/session/<id>\` opens it as it is.`);};
 const _ses_4_0 = function _anonymous(md) {return (md`## The panel`);};
 const _ses_5_0 = function _signInBar(htl,login,quiet) {return ((ui) => htl.html`<div class="ses-bar"><div class="ses-cap">PUBLISH</div><div>Sign in first. Nothing is published until you confirm it in the next step.</div>
   <div class="ses-row">${login("Sign in", {password: true})}${quiet("cancel", () => { ui.selected.clear(); ui.setBar(null); })}</div></div>`);};
@@ -42332,6 +42334,7 @@ const _ses_6_0 = function _sessionHead(statusOf,facts,$0,$1,button,ownHere,htl,m
     <div class="ses-cap">SESSION</div>
     <h1 class="ses-h1">${document.title}</h1>
     ${from ? htl.html`<div class="ses-from">started from <a href=${from.web || "https://pdsls.dev/" + from.uri} target="_blank" rel="noopener">${from.label}</a></div>` : ""}
+    ${page.differs?.length ? htl.html`<div class="ses-from" title=${page.differs.join("\n")}>${page.differs.length} shared module${page.differs.length > 1 ? "s run" : " runs"} here in another version than the notebook's: ${page.differs.map((id) => id.split("/")[1]).join(", ")}. Download .html keeps the notebook's.</div>` : ""}
     <div class="ses-row" style="margin-top:12px">
       <span class="ses-status">${mark(s.mark)}<span class="ses-mono ses-alt">${s.line}</span></span>
       <span class="ses-right">${actionButton("Download .html", 0)}${publish}</span>
@@ -42728,7 +42731,7 @@ const _ses_40_0 = function _sessionChip(htl,statusOf,facts,$0,mark,actionButton,
 const _ses_41_0 = function _anonymous(md) {return (md`## Saving`);};
 const _ses_42_0 = function _saving(Inputs) {return (Inputs.input({dirty: false, busy: false, error: null, failed: null, waiting: null, from: null, handed: null, file: null, unkept: null}));};
 const _ses_42_1 = (G, _) => G.input(_);
-const _ses_43_0 = function _sessionWork($0,Event,$1,location,cellOf,runtime,$2,localSessions,markOrigins,newSessionId,pageSource,changesKey,pageRows,account,isOwnPlace,canStore,sessionStore,xrpc,hostOf,openPopup,allowSessions,URLSearchParams,handOver,hostsOf,invalidation,download,keepCopy,linkTo) {
+const _ses_43_0 = function _sessionWork($0,Event,$1,location,cellOf,runtime,$2,localSessions,markOrigins,newSessionId,pageSource,changesKey,pageRows,account,isOwnPlace,canStore,sessionStore,xrpc,hostOf,openPopup,allowSessions,URLSearchParams,handOver,hostsOf,invalidation,download,keepCopy,linkTo,forkOfBundle) {
   const say = (change) => { $0.value = {...$0.value, ...change}; $0.dispatchEvent(new Event("input")); };
   const pageOf = () => $1.value.page || {};
   const setState = (state) => { $1.value = state; $1.dispatchEvent(new Event("input")); };
@@ -42747,6 +42750,12 @@ const _ses_43_0 = function _sessionWork($0,Event,$1,location,cellOf,runtime,$2,l
     finally { if (published || handed) setState(was); }
   };
   const changed = () => $2.value.filter((r) => r.edited || r.made).map((r) => r.id);
+  const openedFrom = () => pageOf().from?.opened ? pageOf().from.uri : null; // a page opened with ?open downloads as that notebook, not as the editing page
+  const fileForm = async () => {
+    const html = await write(), uri = openedFrom();
+    const added = $2.value.filter((r) => r.made || r.origin?.via === "import").map((r) => r.id); // made here, or added with Add
+    return uri ? forkOfBundle({uri, html, take: [...changed(), ...added], made: added}) : html;
+  };
   const keepHere = (id, page) => localSessions.put(id, page).then(() => say({unkept: null}), (e) => say({unkept: e.message}));
   const save = () => turn(async () => {
     clearTimeout(timer);
@@ -42846,7 +42855,7 @@ const _ses_43_0 = function _sessionWork($0,Event,$1,location,cellOf,runtime,$2,l
       "Save file": async () => { const r = await (await cellOf("@tomlarkworthy/save-in-place", "sip_save"))(); if (r?.ok) say({file: new Date().toISOString()}); },
       "Open on lopecode.com": () => go(pageOf().id),
       "Open session panel": () => { location.href = linkTo("@tomlarkworthy/session"); },
-      "Download .html": async () => download(await turn(() => write()))
+      "Download .html": async () => download(await turn(fileForm))
     }
   };
 };
@@ -43049,7 +43058,7 @@ const _ses_67_0 = function _importFromAtproto(getModuleRecord,newestVersion,acco
   }
   return {imported: Object.keys(got), absent: [...absent]};
 });};
-const _ses_67_1 = function _anonymous(md) {return (md`How an open works: the bundle's modules that the page lacks are added as blocks, and its mains that are not running boot. A module the page already runs keeps the page's copy; it is listed under \`differs\` when its text is not the bundle's, and nothing on the page shows that list yet. A refused or failed \`?open\` is shown in the session panel.`);};
+const _ses_67_1 = function _anonymous(md) {return (md`How an open works: the bundle's modules that the page lacks are added as blocks, and its mains that are not running boot. A module the page already runs keeps the page's copy; it is listed under \`differs\` when its text is not the bundle's; the session panel shows that list. A refused or failed \`?open\` is shown in the session panel.`);};
 const _ses_67_2 = function _openBundle(getRecord,parseAtUri,blobText,getBlob,textCids,liveModule,addBlocks,runtime,importShim,cellsDigest,cellsOfText,setOrigins,identityOf,$0,Event) {return (async (uri) => {
   const {did, collection} = parseAtUri(uri);
   if (collection !== "com.lopecode.bundle") throw new Error(uri + " is not a published notebook (com.lopecode.bundle)");
@@ -43082,7 +43091,7 @@ const _ses_67_2 = function _openBundle(getRecord,parseAtUri,blobText,getBlob,tex
     booted.push(id);
   }
   const by = await identityOf(did).then((i) => i.handle, () => did);
-  $0.value = {...$0.value, page: {...$0.value.page, from: {uri, by, label: "@" + by + "/" + parseAtUri(uri).rkey, web: null}}};
+  $0.value = {...$0.value, page: {...$0.value.page, from: {uri, by, label: "@" + by + "/" + parseAtUri(uri).rkey, web: null, opened: true}, differs}};
   $0.dispatchEvent(new Event("input"));
   return {title: record.value.title, mains, hash, added, booted, differs};
 });};
@@ -43092,6 +43101,45 @@ const _ses_67_5 = function _openHere() {return (({protocol, hostname}, signedIn)
   const label = hostname.match(/^([2-7a-z]{13})\.sandbox-lopecode\.com$/)?.[1];
   if (label && protocol === "https:") return {ok: true, id: label}; // the session is named by its origin
   return {ok: false, why: "A notebook is opened for editing on its own sandbox-lopecode.com address, not on " + hostname + ", where a sign-in may be kept."};
+});};
+const _ses_67_6 = function _assembleFork() {return (({files, page, take, made = [], importsOf}) => { // a fork's files: the bundle's, with the changed modules and what they newly import taken from the page
+  const isModule = (id) => /^@[^/]+\/[^/]+$/.test(id) || /^d\/[0-9a-f]+$/.test(id);
+  const inBundle = new Set(files.filter((f) => isModule(f.id)).map((f) => f.id)), onPage = new Map(page.map((f) => [f.id, f]));
+  const taken = new Set(), queue = [...take].filter((id) => onPage.has(id) && (inBundle.has(id) || made.includes(id))); // an edited module of the editing page alone is not the notebook's
+  while (queue.length) {
+    const id = queue.shift();
+    if (taken.has(id)) continue;
+    taken.add(id);
+    for (const d of importsOf(id)) if (!inBundle.has(d) && onPage.has(d)) queue.push(d);
+  }
+  const out = [], done = new Set();
+  const group = (id) => { // a module after its own attachments, and after the new modules it imports
+    if (done.has(id)) return;
+    done.add(id);
+    for (const d of importsOf(id)) if (taken.has(d) && !inBundle.has(d)) group(d);
+    out.push(...page.filter((f) => f.id.startsWith(id + "/")), onPage.get(id));
+  };
+  const ownerOf = (id) => inBundle.has(id) ? id : [...inBundle].find((m) => id.startsWith(m + "/"));
+  for (const f of files) {
+    const m = ownerOf(f.id);
+    if (m && taken.has(m)) { group(m); continue; }
+    if (f.id === "bootconf.json") for (const id of taken) group(id);
+    out.push(f);
+  }
+  for (const id of taken) group(id);
+  const imported = new Set([...taken].flatMap(importsOf));
+  return {files: out, taken: [...taken], mains: made.filter((id) => taken.has(id) && !inBundle.has(id) && !imported.has(id))};
+});};
+const _ses_67_7 = function _forkOfBundle(getRecord,parseAtUri,getBlob,extractFiles,importsOf,assembleFork,cellOf,TextDecoder,TextEncoder) {return (async ({uri, html, take, made}) => { // the saved form of a page opened with ?open: R6
+  const {did} = parseAtUri(uri), record = await getRecord(uri);
+  const fork = assembleFork({files: record.value.files, page: await extractFiles(html), take, made, importsOf});
+  const files = await Promise.all(fork.files.map(async (f) => f.bytes ? f : {...f, bytes: await getBlob(did, f.blob.ref.$link)}));
+  const conf = files.findIndex((f) => f.id === "bootconf.json");
+  if (fork.mains.length && conf >= 0) { // a made module that nothing imports boots as a main
+    const c = JSON.parse(new TextDecoder().decode(files[conf].bytes));
+    files[conf] = {...files[conf], bytes: new TextEncoder().encode(JSON.stringify({...c, mains: [...(c.mains || []), ...fork.mains]}))};
+  }
+  return (await cellOf("@tomlarkworthy/atproto", "composeBundle"))(record.value, files);
 });};
 const _ses_67_3 = function _openOnLoad(URLSearchParams,location,openHere,openOnce,openBundle,$0,Event,storage,$1) {
   const fail = (failed) => { $1.value = {...$1.value, failed}; $1.dispatchEvent(new Event("input")); }; // shown in the session panel
@@ -43281,6 +43329,21 @@ const _ses_92_0 = function _test_openHere_runs_a_notebook_only_where_no_sign_in_
     "http://k3x7q2m4abcde.sandbox-lopecode.com/", "https://k3x7q2m4abcde.sandbox-lopecode.com.evil.test/"]) expect(at(url).ok).toBe(false);
   return "5 refused";
 })();};
+const _ses_93_1 = function _test_assembleFork_keeps_the_bundle_and_replaces_what_changed(assembleFork,expect) {return (() => {
+  const b = (id) => ({id, blob: {ref: {$link: "b:" + id}}}), p = (id) => ({id, bytes: "p:" + id});
+  const files = ["@a/doc/fig.png", "@a/doc", "@a/lib", "@a/lib/data.csv", "bootconf.json"].map(b);
+  const page = ["@a/doc/fig.png", "@a/doc", "@a/lib", "@a/lib/data.csv", "@a/lib/new.csv", "@x/dep", "@x/editor", "@me/made", "bootconf.json"].map(p);
+  const imports = {"@a/doc": ["@a/lib", "@x/dep"], "@me/made": []};
+  const ids = (r) => r.files.map((f) => (f.bytes ? "p:" : "b:") + f.id);
+  const none = assembleFork({files, page, take: [], importsOf: (id) => imports[id] || []});
+  expect(ids(none)).toEqual(files.map((f) => "b:" + f.id)); // nothing changed: the bundle as published
+  const one = assembleFork({files, page, take: ["@a/lib"], importsOf: (id) => imports[id] || []});
+  expect(ids(one)).toEqual(["b:@a/doc/fig.png", "b:@a/doc", "p:@a/lib/data.csv", "p:@a/lib/new.csv", "p:@a/lib", "b:bootconf.json"]);
+  const more = assembleFork({files, page, take: ["@a/doc", "@x/editor", "@me/made"], made: ["@me/made"], importsOf: (id) => imports[id] || []});
+  expect(ids(more)).toEqual(["p:@x/dep", "p:@a/doc/fig.png", "p:@a/doc", "b:@a/lib", "b:@a/lib/data.csv", "p:@me/made", "b:bootconf.json"]);
+  expect(more.mains).toEqual(["@me/made"]); // the editor's own edit stays out; a new import comes before its importer
+  return "3 forks";
+})();};
 const _ses_91_0 = function _test_statusOf_says_what_an_action_ran_into(expect,statusOf) {
   for (const f of [{own: false}, {own: true, signedIn: false}]) expect(statusOf({dirty: true, ...f, failed: "No account answers to x."}).text).toMatch(/^No account answers to x\. /);
   return "ok";
@@ -43335,7 +43398,7 @@ export default function define(runtime, observer) {
   $def("_ses_41_0", null, ["md"], _ses_41_0);
   $def("_ses_42_0", "viewof saving", ["Inputs"], _ses_42_0);
   $def("_ses_42_1", "saving", ["Generators","viewof saving"], _ses_42_1);
-  $def("_ses_43_0", "sessionWork", ["viewof saving","Event","viewof sessionState","location","cellOf","runtime","viewof sessionRows","localSessions","markOrigins","newSessionId","pageSource","changesKey","pageRows","account","isOwnPlace","canStore","sessionStore","xrpc","hostOf","openPopup","allowSessions","URLSearchParams","handOver","hostsOf","invalidation","download","keepCopy","linkTo"], _ses_43_0);
+  $def("_ses_43_0", "sessionWork", ["viewof saving","Event","viewof sessionState","location","cellOf","runtime","viewof sessionRows","localSessions","markOrigins","newSessionId","pageSource","changesKey","pageRows","account","isOwnPlace","canStore","sessionStore","xrpc","hostOf","openPopup","allowSessions","URLSearchParams","handOver","hostsOf","invalidation","download","keepCopy","linkTo","forkOfBundle"], _ses_43_0);
   $def("_ses_44_0", null, ["md"], _ses_44_0);
   $def("_ses_45_0", "cellOf", ["runtime","importShim"], _ses_45_0);
   $def("_ses_46_0", "keepCopy", ["localSessions","newSessionId"], _ses_46_0);
@@ -43365,6 +43428,8 @@ export default function define(runtime, observer) {
   $def("_ses_67_2", "openBundle", ["getRecord","parseAtUri","blobText","getBlob","textCids","liveModule","addBlocks","runtime","importShim","cellsDigest","cellsOfText","setOrigins","identityOf","viewof sessionState","Event"], _ses_67_2);
   $def("_ses_67_4", "openOnce", [], _ses_67_4);
   $def("_ses_67_5", "openHere", [], _ses_67_5);
+  $def("_ses_67_6", "assembleFork", [], _ses_67_6);
+  $def("_ses_67_7", "forkOfBundle", ["getRecord","parseAtUri","getBlob","extractFiles","importsOf","assembleFork","cellOf","TextDecoder","TextEncoder"], _ses_67_7);
   $def("_ses_67_3", "openOnLoad", ["URLSearchParams","location","openHere","openOnce","openBundle","viewof sessionState","Event","storage","viewof saving"], _ses_67_3);
   $def("_ses_67_0", "importFromAtproto", ["getModuleRecord","newestVersion","account","repositories","refuseEdited","parseAtUri","blobText","getBlob","liveModule","replacement","originOf","addBlocks","changeInPlace","runtime","importShim","setOrigins"], _ses_67_0);
   $def("_ses_68_0", "liveModule", ["runtime","viewof currentModules"], _ses_68_0);
@@ -43392,6 +43457,7 @@ export default function define(runtime, observer) {
   $def("_ses_89_0", "test_typeOfFile_reads_the_extension_when_the_record_has_no_type", ["typeOfFile","expect"], _ses_89_0);
   $def("_ses_90_0", "test_replacement_refuses_a_version_that_lacks_a_cell_in_use", ["runtime","expect","replacement"], _ses_90_0);
   $def("_ses_92_0", "test_openHere_runs_a_notebook_only_where_no_sign_in_is_held", ["openHere","expect"], _ses_92_0);
+  $def("_ses_93_1", "test_assembleFork_keeps_the_bundle_and_replaces_what_changed", ["assembleFork","expect"], _ses_93_1);
   $def("_ses_91_0", "test_statusOf_says_what_an_action_ran_into", ["expect","statusOf"], _ses_91_0);
   main.define("module @tomlarkworthy/session-state", [], async () => runtime.module((await import("/@tomlarkworthy/session-state.js?v=4")).default));
   main.define("viewof sessionState", ["module @tomlarkworthy/session-state","@variable"], (_, v) => v.import("viewof sessionState", _));

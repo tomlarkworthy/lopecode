@@ -28,6 +28,8 @@ lope diff a.html:@user/mod b.html                           # the cells that dif
 lope outdated nb.html --from modules                        # its modules that are behind a directory of modules
 lope update nb.html --from modules                          # take the newer ones
 lope publish nb.html:@user/mod --to modules --base <hash>   # put a module into that directory
+lope outdated nb.html --from at://did:plc:…                 # the same against the com.lopecode.module records of a repo
+lope check nb.html --base before.html                       # the static checks of a commit; only what before.html lacks fails
 lope help [command]                                         # also: lope version
 ```
 
@@ -35,7 +37,19 @@ lope help [command]                                         # also: lope version
 `notebooks/`: title, bootconf, files, and per module its md5, files, `dependsOn` and `dependedBy`.
 Given a directory, it prints an array with one per `.html` under it that has a module, sorted by
 path. Data goes to stdout; progress and errors go to stderr. Exit codes: 0 ok, 1 the
-command failed, 2 the command line was wrong (the command's usage is printed), 3 a test failed.
+command failed, 2 the command line was wrong (the command's usage is printed), 3 a test failed, a check found something
+or a module is outdated.
+
+## Checking a notebook as a commit does
+
+`lope check nb.html` runs the static checks of lopecode-dev's `tools/lope-preflight.ts`, ported, and its pairing-token scan:
+every module block parses; every import, bootconf main and file attachment is embedded, a file before its module; a module
+imports only names its source defines; each cell's inputs match the parameters and the names its body uses
+(`unused-dep`, `undeclared-ref`, `dep-mismatch`, `unbound-param`); and bootconf's hash carries no `&cc=LOPE-…` token. A
+finding in a module that bootconf's mains do not reach ends in `-lazy` and does not fail. With `--base before.html`, a
+finding that the notebook it was made from has as well does not fail either. `--json` prints `{ notebook, base?, findings:
+[{ kind, detail, fails }], failing }`. A block of `data-encoding="text"`, as a page served for download writes them, is read
+as text: every command reads it so.
 
 ## Modules that several notebooks share
 
@@ -67,6 +81,11 @@ changed  @me/table  code, theme.css
 - `update` writes only the blocks of those modules. The order of the others, the page and its prerendered snapshot stay.
 - A file listed in `"state"` in `plot.json` holds settings of the notebook it is in, and is never compared or replaced.
 - `--from` also takes a notebook. It keeps no earlier versions, so a difference is only `differs`, and `update` needs names.
+- `--from at://<did>` reads the `com.lopecode.module` records of that repo (lopecode's CI publishes `modules/` to
+  `at://did:plc:j7nm3lrd5h7fm3sfhcv3lhfv`). The newest record of an id is the latest; the records its `prev` names are the
+  earlier versions. A record names no state, so a file that is neither the latest nor an earlier version is taken for the
+  notebook's own and not listed. `update` brings what a new version imports from the same repo, or the version its record
+  pins. Each blob is checked against its CID. The DID document comes from `https://plc.directory` (`LOPE_PLC` names another).
 - `ls` and `cat` read the directory too: `lope cat modules:@me/plot#chart`.
 
 `outdated` exits 3 when it lists a module. This repository's own directory is [`modules/`](../modules/README.md).

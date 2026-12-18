@@ -15,7 +15,9 @@ html => {
     const m = /^<script\s+id="([^"]+)"/.exec(opener);
     if (m) {
       const attr = n => new RegExp(`${n}="([^"]*)"`).exec(opener)?.[1];
-      out.push({ id: m[1], mime: attr("data-mime"), encoding: attr("data-encoding"), body: html.slice(gt + 1, close), start: at, end });
+      // data-encoding "text" is the default, as none: a page served for download writes it on every text block
+      const encoding = attr("data-encoding");
+      out.push({ id: m[1], mime: attr("data-mime"), encoding: encoding === "text" ? undefined : encoding, body: html.slice(gt + 1, close), start: at, end });
     }
     i = end;
   }
@@ -142,7 +144,7 @@ async dir => {
 }
 )};
 const _VERSION = function _VERSION(){return(
-"0.3.0"
+"0.4.0"
 )};
 const _parseAddress = function _parseAddress(){return(
 // nb.html | nb.html:@user/mod | nb.html:@user/mod#cell | nb.html:@user/mod/file.csv | nb.html:d/… | nb.html:'any id'
@@ -312,16 +314,22 @@ const _spec = function _spec(extractModuleInfo,lopeHost){return(
   return { notebook: name, title, bootconf, files: files.filter(f => !f.module).map(f => f.name), modules: out };
 }
 )};
-const _readSource = function _readSource(lopeHost){return(
-// A source of modules: a notebook, or a directory of modules, read as the notebook text its blocks would make.
-// The directory, for @user/mod:
+const _readSource = function _readSource(lopeHost,readModules){return(
+// A source of modules: a notebook, a directory of modules, or the com.lopecode.module records of an atproto repo,
+// read as the notebook text its blocks would make. The directory, for @user/mod:
 //   @user/mod.js      the module block's text
 //   @user/mod.json    { hash, dependsOn?, files?: { name: { mime, hash, was? } }, state?: [name], versions: [hash] }
 //   @user/mod/<name>  its files, decoded
 // hash is the md5 ls --spec prints. versions and was are the hashes it had before, oldest first: they tell an
 // old copy from a changed one. A file in state belongs to the notebook (its saved settings), so update keeps it.
-path => {
+// at://DID: the newest record of each id (by createdAt) is the latest version, its source and attachments its text and
+// files, and the records its prev names, back from it, the earlier ones. Only the ids of the notebook given (html), and
+// what their records import, are read. A record names no state, so a file of the notebook that is neither the latest
+// nor one a record before it had is taken for the notebook's own and not judged. The DID's PDS is its DID document's,
+// from https://plc.directory (LOPE_PLC sets another) or a did:web's host; each blob is checked against its CID.
+async (path, html) => {
   const fs = lopeHost.fs;
+  if (path.startsWith("at://")) return atSource(path, html);
   let paths;
   try { paths = fs.list(path); } catch {
     try { return { html: fs.readText(path), specs: null }; } catch (e) { throw new Error(`cannot read ${ path }: ${ e.code ?? e.message }`); }
@@ -331,11 +339,107 @@ path => {
     const id = p.slice(0, -".json".length), spec = JSON.parse(fs.readText(`${ dir }/${ p }`));
     specs.set(id, spec);
     for (const [name, f] of Object.entries(spec.files ?? {}))
-      out.push(`<script id="${ id }/${ encodeURIComponent(name) }"\n  type="text/plain"\n  data-encoding="base64"\n  data-mime="${ f.mime }"\n>\n${ lopeHost.base64Encode(fs.readBytes(`${ dir }/${ id }/${ name }`)) }\n</scr\ipt>`);
-    out.push(`<script id="${ id }"\n  type="text/plain"\n  data-mime="application/javascript"\n>\n${ fs.readText(`${ dir }/${ id }.js`).trim() }\n</scr\ipt>`);
+      out.push(fileBlock(id, name, f.mime, fs.readBytes(`${ dir }/${ id }/${ name }`)));
+    out.push(moduleBlock(id, fs.readText(`${ dir }/${ id }.js`)));
   }
   if (!specs.size) throw new Error(`${ path } is a directory with no modules in it (@user/name.js with @user/name.json)`);
   return { html: out.join("\n"), specs };
+
+  function fileBlock(id, name, mime, bytes) {
+    return `<script id="${ id }/${ encodeURIComponent(name) }"\n  type="text/plain"\n  data-encoding="base64"\n  data-mime="${ mime }"\n>\n${ lopeHost.base64Encode(bytes) }\n</scr\ipt>`;
+  }
+  function moduleBlock(id, text) {
+    return `<script id="${ id }"\n  type="text/plain"\n  data-mime="application/javascript"\n>\n${ text.trim() }\n</scr\ipt>`;
+  }
+  async function atSource(uri, html) {
+    const COLL = "com.lopecode.module", did = uri.slice(5).split("/")[0];
+    if (!/^did:(plc|web):/.test(did)) throw new Error(`${ uri }: give the repo by its DID, at://did:plc:…`);
+    const plc = (globalThis.process?.env?.LOPE_PLC || "https://plc.directory").replace(/\/$/, "");
+    const get = async (url, json) => {
+      let r;
+      try { r = await fetch(url); } catch (e) { throw new Error(`no answer from ${ url }: ${ e.message }`); }
+      if (r.status !== 200) throw new Error(`${ url } answered ${ r.status }`);
+      return json ? r.json() : new Uint8Array(await r.arrayBuffer());
+    };
+    const pds = new Map();
+    const pdsOf = d => {
+      if (!pds.has(d)) pds.set(d, get(d.startsWith("did:web:") ? `https://${ decodeURIComponent(d.slice(8)) }/.well-known/did.json` : `${ plc }/${ d }`, true).then(doc => {
+        const s = (doc.service ?? []).find(s => s.id === "#atproto_pds" || s.id === `${ d }#atproto_pds`)?.serviceEndpoint;
+        if (!s) throw new Error(`the DID document of ${ d } names no PDS`);
+        return s.replace(/\/$/, "");
+      }));
+      return pds.get(d);
+    };
+    // the CID of a blob: v1, raw, sha-256, base32
+    const cidOf = async bytes => {
+      const all = new Uint8Array([1, 0x55, 0x12, 0x20, ...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]);
+      const A = "abcdefghijklmnopqrstuvwxyz234567";
+      let out = "b", bits = 0, value = 0;
+      for (const x of all) { value = (value << 8) | x; bits += 8; while (bits >= 5) { out += A[(value >>> (bits - 5)) & 31]; bits -= 5; } }
+      return bits > 0 ? out + A[(value << (5 - bits)) & 31] : out;
+    };
+    const blob = async (recUri, ref) => {
+      const d = recUri.slice(5).split("/")[0], cid = ref?.ref?.$link;
+      const bytes = await get(`${ await pdsOf(d) }/xrpc/com.atproto.sync.getBlob?did=${ encodeURIComponent(d) }&cid=${ encodeURIComponent(cid) }`);
+      if (await cidOf(bytes) !== cid) throw new Error(`the blob ${ cid } of ${ recUri } has other bytes`);
+      return bytes;
+    };
+    const record = async recUri => {
+      const [d, coll, rkey] = recUri.slice(5).split("/");
+      const r = await get(`${ await pdsOf(d) }/xrpc/com.atproto.repo.getRecord?repo=${ encodeURIComponent(d) }&collection=${ encodeURIComponent(coll) }&rkey=${ encodeURIComponent(rkey) }`, true);
+      return { uri: recUri, value: r.value };
+    };
+    const newest = new Map();
+    for (let cursor = ""; ;) {
+      const page = await get(`${ await pdsOf(did) }/xrpc/com.atproto.repo.listRecords?repo=${ encodeURIComponent(did) }&collection=${ COLL }&limit=100${ cursor ? `&cursor=${ encodeURIComponent(cursor) }` : "" }`, true);
+      for (const r of page.records ?? []) {
+        const id = r.value?.id, had = newest.get(id);
+        if (typeof id === "string" && (!had || had.value.createdAt < r.value.createdAt)) newest.set(id, { uri: r.uri, value: r.value });
+      }
+      if (!page.cursor || !(page.records ?? []).length) break;
+      cursor = page.cursor;
+    }
+    if (!newest.size) throw new Error(`${ uri } has no ${ COLL } record`);
+    const mine = html ? readModules(html) : new Map(), specs = new Map(), blocks = new Map();
+    const utf8 = new TextDecoder();
+    const read = async rec => {
+      const id = rec.value.id, m = mine.get(id), spec = { hash: "", versions: [], files: {}, state: [] };
+      specs.set(id, spec);
+      const [text, ...bytes] = await Promise.all([blob(rec.uri, rec.value.source), ...(rec.value.attachments ?? []).map(a => blob(rec.uri, a.blob))]);
+      spec.hash = lopeHost.md5(utf8.decode(text).trim());
+      const files = (rec.value.attachments ?? []).map((a, i) => {
+        spec.files[a.name] = { mime: a.blob.mimeType, hash: lopeHost.md5(bytes[i]), was: [] };
+        return fileBlock(id, a.name, a.blob.mimeType, bytes[i]);
+      });
+      blocks.set(id, [...files, moduleBlock(id, utf8.decode(text))]);
+      // the earlier versions, back along prev while the notebook's copy is not found among them
+      if (m) {
+        const differs = [...m.files].filter(([n, f]) => spec.files[n] && spec.files[n].hash !== f.hash);
+        const cids = new Map(await Promise.all(differs.map(async ([n, f]) => [n, await cidOf(f.bytes)])));
+        const open = new Set(differs.map(([n]) => n)), seen = new Set([rec.uri]);
+        let code = m.hash === spec.hash;
+        for (let at = rec.value.prev?.uri; at && (!code || open.size) && !seen.has(at) && seen.size < 100;) {
+          seen.add(at);
+          const p = await record(at);
+          if (!code) { const h = lopeHost.md5(utf8.decode(await blob(at, p.value.source)).trim()); spec.versions.unshift(h); code = h === m.hash; }
+          for (const a of p.value.attachments ?? []) if (open.has(a.name) && a.blob?.ref?.$link === cids.get(a.name)) { spec.files[a.name].was.push(m.files.get(a.name).hash); open.delete(a.name); }
+          at = p.value.prev?.uri;
+        }
+        spec.state.push(...open);
+      }
+      // what this version imports and the notebook lacks, so that an update can bring it: the repo's newest, else the
+      // version the record pins. A module the notebook has is compared only with this repo's own records.
+      return Promise.all((rec.value.imports ?? []).filter(imp => !mine.has(imp.id)).map(imp => newest.get(imp.id) ?? (imp.ref?.uri ? record(imp.ref.uri) : null)));
+    };
+    let wave = html ? [...mine.keys()].filter(id => newest.has(id)).map(id => newest.get(id)) : [...newest.values()];
+    while (wave.length) {
+      const next = await Promise.all(wave.filter((r, i) => !specs.has(r.value.id) && wave.findIndex(x => x.value.id === r.value.id) === i).map(read));
+      wave = next.flat().filter(r => r && !specs.has(r.value.id));
+    }
+    const out = [...blocks.keys()].sort().flatMap(id => blocks.get(id));
+    for (const s of specs.values()) { for (const f of Object.values(s.files)) if (!f.was.length) delete f.was; if (!s.state.length) delete s.state; }
+    return { html: out.join("\n"), specs };
+  }
 }
 )};
 const _readModules = function _readModules(scanBlocks,blockKinds,lopeHost){return(
@@ -452,6 +556,211 @@ const _diffCells = function _diffCells(){return(
   return { removed: less(x, y), added: less(y, x), changed: [...x.keys()].filter(k => y.has(k) && x.get(k) !== y.get(k)), importsRemoved: less(i, j), importsAdded: less(j, i) };
 }
 )};
+const _preflight = function _preflight(acorn,acorn_walk,scanBlocks){return(
+// The static checks a lopebooks commit runs, ported from lopecode-dev's tools/lope-preflight.ts (its static layer)
+// and tools/lope-token-scan.ts. html => [{ kind, detail }], each finding once. A kind that ends in -lazy is in a
+// module that nothing from bootconf's mains reaches: it never runs at boot, so it is reported and does not fail.
+//   syntax                   a module block does not parse as ESM
+//   bootconf                 no parseable bootconf.json
+//   missing-main             a bootconf main is not embedded
+//   duplicate                a block id is repeated
+//   missing-import           a module imports a module that is not embedded
+//   missing-export           a module imports a name its source module does not define
+//   missing-attachment       a FileAttachment of a module has no block
+//   attachment-after-module  a module's file comes after the module, which reads it as it loads
+//   unused-dep               a cell declares an input it never uses
+//   undeclared-ref           a cell references a name that is no input, no local and no global: nothing at runtime
+//   dep-mismatch             input i and parameter i are two of the cell's own inputs: every later one is off a slot
+//   unbound-param            a parameter past the end of the inputs that the body uses: always undefined
+//   pairing-token            bootconf's hash carries a Claude Code pairing token (&cc=LOPE-…), so every reader's
+//                            page would connect to localhost on load
+// A block of data-encoding "text" is text, as one with none: a page served for download writes it on every block.
+(() => {
+  const BUILTINS = new Set(["FileAttachment", "Files", "Generators", "Mutable", "Promises", "DOM", "Event", "html", "md", "svg", "tex", "dot", "mermaid", "now", "width", "invalidation", "visibility", "require", "resolve", "Inputs", "d3", "htl", "_", "L", "topojson"]);
+  const AMBIENT = new Set([...BUILTINS,
+    "globalThis", "Object", "Array", "String", "Number", "Boolean", "Symbol", "BigInt", "Math", "JSON", "Date", "RegExp", "Error", "TypeError", "RangeError", "SyntaxError",
+    "ReferenceError", "EvalError", "URIError", "AggregateError", "Function", "Map", "Set", "WeakMap", "WeakSet", "WeakRef", "Promise", "Proxy", "Reflect", "ArrayBuffer",
+    "SharedArrayBuffer", "DataView", "Atomics", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array",
+    "BigInt64Array", "BigUint64Array", "Intl", "parseInt", "parseFloat", "isNaN", "isFinite", "encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent", "escape", "unescape",
+    "undefined", "NaN", "Infinity", "structuredClone", "queueMicrotask",
+    "window", "self", "document", "navigator", "location", "history", "screen", "console", "fetch", "Request", "Response", "Headers", "Blob", "File", "FileReader", "FormData",
+    "URL", "URLSearchParams", "AbortController", "AbortSignal", "TextEncoder", "TextDecoder", "CompressionStream", "DecompressionStream", "ReadableStream", "WritableStream",
+    "TransformStream", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "requestAnimationFrame", "cancelAnimationFrame", "requestIdleCallback", "getComputedStyle",
+    "matchMedia", "localStorage", "sessionStorage", "indexedDB", "crypto", "performance", "atob", "btoa", "alert", "confirm", "prompt", "open", "close", "postMessage", "addEventListener",
+    "removeEventListener", "dispatchEvent", "Node", "Element", "HTMLElement", "SVGElement", "DocumentFragment", "CustomEvent", "MouseEvent", "KeyboardEvent", "PointerEvent", "DragEvent",
+    "TouchEvent", "WheelEvent", "InputEvent", "FocusEvent", "MessageEvent", "ErrorEvent", "CloseEvent", "ProgressEvent", "MutationObserver", "ResizeObserver", "IntersectionObserver",
+    "PerformanceObserver", "WebSocket", "Worker", "SharedWorker", "MessageChannel", "MessagePort", "BroadcastChannel", "EventTarget", "EventSource", "XMLHttpRequest", "DOMParser",
+    "XMLSerializer", "Image", "Audio", "AudioContext", "OfflineAudioContext", "Path2D", "ImageData", "OffscreenCanvas", "createImageBitmap", "ClipboardItem", "DataTransfer",
+    "IntersectionObserverEntry", "CSS", "Range", "Selection", "Notification", "caches", "importShim", "process", "Buffer", "require", "module", "exports", "__dirname", "__filename",
+    "devicePixelRatio", "innerWidth", "innerHeight", "outerWidth", "outerHeight", "scrollX", "scrollY", "pageXOffset", "pageYOffset", "parent", "top", "frames", "origin", "visualViewport",
+    "isSecureContext", "WebAssembly", "speechSynthesis", "scrollTo", "scrollBy", "getSelection"]);
+  const TOKEN = /[&?#]cc=LOPE-\d+-[A-Z0-9]+/;
+  const parse = src => acorn.parse(src, { ecmaVersion: "latest", sourceType: "module" });
+  const content = b => b.body.replace(/^\n/, "").replace(/\n$/, "");
+  const isModuleBlock = b => b.mime === "application/javascript" && (b.encoding === undefined || b.encoding === "text") && b.id.split("/").length <= 2;
+  const isId = id => /^@[^/${]+\/[^/${]+$/.test(id) && id !== "@x";
+  // the module ids a block imports, from the generated main.define("module <id>"): only @author/name ids name a block
+  const importsOf = src => [...src.matchAll(/main\.define\("module ([^"]+)"/g)].map(m => m[1]).filter(isId);
+  // [module, name] of each import: main.define("y", ["module @a/b", "@variable"], (_, v) => v.import("x", "y", _))
+  const importedSymbols = src => [...src.matchAll(/main\.define\("[^"]*",\s*\[\s*"module ([^"]+)"[^\]]*\][^)]*\)\s*=>\s*v\.import\("([^"]+)"/g)].filter(m => isId(m[1])).map(m => [m[1], m[2]]);
+  const resolvesContentAtBoot = src => /\[[^\]]*"FileAttachment"/.test(src) || /lopecode\.contentSync\s*\(/.test(src) || /querySelectorAll\(\s*['"`][^'"`]*script/.test(src);
+  const attachmentsOf = src => { const m = src.match(/const fileAttachments = new Map\(\[([\s\S]*?)\]\.map\(/); return m ? [...m[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(x => x[1]) : []; };
+  // the cell names a block defines: $def's name, and main.define("x" on a receiver rooted at main
+  const definedNames = src => {
+    const out = new Set();
+    for (const m of src.matchAll(/\$def\("[^"]*",\s*"((?:[^"\\]|\\.)*)"/g)) out.add(m[1]);
+    let ast;
+    try { ast = parse(src); } catch {
+      for (const m of src.matchAll(/main\.define\("((?:[^"\\]|\\.)*)"/g)) if (!m[1].startsWith("module ")) out.add(m[1]);
+      return out;
+    }
+    acorn_walk.simple(ast, { CallExpression(n) {
+      const c = n.callee;
+      if (c.type !== "MemberExpression" || c.computed || c.property.type !== "Identifier" || c.property.name !== "define") return;
+      const arg = n.arguments[0];
+      if (!arg || arg.type !== "Literal" || typeof arg.value !== "string" || arg.value.startsWith("module ")) return;
+      let o = c.object;
+      while (o && o.type !== "Identifier") o = o.type === "CallExpression" ? o.callee : o.type === "MemberExpression" ? o.object : null;
+      if (o?.name === "main") out.add(arg.value);
+    } });
+    return out;
+  };
+  const patternNames = (node, out) => {
+    if (!node) return;
+    if (node.type === "Identifier") out.add(node.name);
+    else if (node.type === "ObjectPattern") for (const p of node.properties) patternNames(p.type === "RestElement" ? p.argument : p.value, out);
+    else if (node.type === "ArrayPattern") for (const e of node.elements) patternNames(e, out);
+    else if (node.type === "AssignmentPattern") patternNames(node.left, out);
+    else if (node.type === "RestElement") patternNames(node.argument, out);
+  };
+  const depOrigin = src => {
+    const bridge = new Map();
+    for (const m of src.matchAll(/main\.define\("((?:[^"\\]|\\.)*)",\s*\[\s*"module ([^"]+)"/g)) bridge.set(m[1], m[2]);
+    const local = definedNames(src);
+    return dep => bridge.has(dep) ? `imported from ${ bridge.get(dep) }` : local.has(dep) ? "a cell here" : BUILTINS.has(dep) ? "a stdlib builtin" : "nothing here defines it";
+  };
+  // each $def cell's inputs against its function's parameters and what its body references
+  const depSkew = src => {
+    const out = [];
+    let ast;
+    try { ast = parse(src); } catch { return out; }
+    const fns = new Map();
+    acorn_walk.simple(ast, { VariableDeclarator(n) {
+      if (n.id.type !== "Identifier" || !n.init || (n.init.type !== "FunctionExpression" && n.init.type !== "ArrowFunctionExpression")) return;
+      const params = (n.init.params || []).map(p => p.type === "Identifier" ? p.name : null);
+      const optional = (n.init.params || []).map(p => p.type === "AssignmentPattern" || p.type === "RestElement");
+      const refs = new Set(), bound = new Set();
+      for (const p of n.init.params || []) patternNames(p, bound);
+      let opaque = false;
+      acorn_walk.ancestor(n.init.body ?? n.init, {
+        Identifier(id, _s, anc) {
+          const parent = anc[anc.length - 2];
+          if (parent) {
+            if (parent.type === "MemberExpression" && !parent.computed && parent.property === id) return;
+            if (parent.type === "Property" && !parent.computed && !parent.shorthand && parent.key === id) return;
+            if ((parent.type === "MethodDefinition" || parent.type === "PropertyDefinition") && !parent.computed && parent.key === id) return;
+            if (parent.type === "LabeledStatement" || parent.type === "BreakStatement" || parent.type === "ContinueStatement") return;
+          }
+          if (id.name === "arguments" || id.name === "eval") opaque = true;
+          refs.add(id.name);
+        },
+        VariableDeclarator(d) { patternNames(d.id, bound); },
+        FunctionDeclaration(f) { if (f.id) bound.add(f.id.name); for (const p of f.params || []) patternNames(p, bound); },
+        FunctionExpression(f) { if (f.id) bound.add(f.id.name); for (const p of f.params || []) patternNames(p, bound); },
+        ArrowFunctionExpression(f) { for (const p of f.params || []) patternNames(p, bound); },
+        ClassDeclaration(c) { if (c.id) bound.add(c.id.name); },
+        ClassExpression(c) { if (c.id) bound.add(c.id.name); },
+        CatchClause(c) { if (c.param) patternNames(c.param, bound); },
+        ImportSpecifier(s) { bound.add(s.local.name); },
+        ImportDefaultSpecifier(s) { bound.add(s.local.name); },
+        ImportNamespaceSpecifier(s) { bound.add(s.local.name); }
+      });
+      fns.set(n.id.name, { params, optional, refs, bound, opaque });
+    } });
+    const originOf = depOrigin(src);
+    const ident = x => typeof x === "string" && /^[A-Za-z_$][\w$]*$/.test(x);
+    acorn_walk.simple(ast, { CallExpression(n) {
+      if (n.callee.type !== "Identifier" || n.callee.name !== "$def") return;
+      const [, nameNode, depsNode, fnNode] = n.arguments;
+      if (!fnNode || fnNode.type !== "Identifier") return;
+      const fn = fns.get(fnNode.name);
+      if (!fn || fn.opaque) return;
+      const inputs = depsNode?.type === "ArrayExpression" ? depsNode.elements.map(e => e?.type === "Literal" ? String(e.value) : null) : [];
+      const cell = nameNode?.type === "Literal" && nameNode.value !== null ? String(nameNode.value) : "(anonymous)";
+      inputs.forEach((dep, i) => {
+        if (dep === null) return;
+        const p = fn.params[i];
+        if (!p) out.push({ kind: "unused-dep", detail: `${ cell } declares ${ dep } (${ originOf(dep) }) but has no parameter for it` });
+        else if (!fn.refs.has(p)) out.push({ kind: "unused-dep", detail: `${ cell } declares ${ dep } (${ originOf(dep) }) but never uses it` });
+      });
+      const declared = new Set(inputs.filter(ident));
+      inputs.forEach((dep, i) => {
+        const p = fn.params[i];
+        if (!ident(dep) || !ident(p) || dep === p || !declared.has(p)) return;
+        out.push({ kind: "dep-mismatch", detail: `${ cell } input ${ i } is ${ dep } but its parameter there is ${ p }, which is input ${ inputs.indexOf(p) } -- every argument after ${ i } is off by a slot` });
+      });
+      for (let i = inputs.length; i < fn.params.length; i++) {
+        if (fn.optional[i]) continue;
+        const p = fn.params[i];
+        if (p !== null && !fn.refs.has(p)) continue;
+        out.push({ kind: "unbound-param", detail: `${ cell } parameter ${ i } (${ p ?? "a destructuring pattern" }) has no input at that position, so it is always undefined` });
+      }
+      const params = new Set(fn.params.filter(Boolean));
+      for (const r of fn.refs)
+        if (!params.has(r) && !fn.bound.has(r) && !AMBIENT.has(r) && !/^\$\d+$/.test(r))
+          out.push({ kind: "undeclared-ref", detail: `${ cell } references ${ r }, which is not one of its inputs` });
+    } });
+    return out;
+  };
+  return html => {
+    const problems = [], bs = scanBlocks(html).map(b => ({ ...b, content: content(b) })), ids = new Set(bs.map(b => b.id));
+    const seen = new Set();
+    for (const b of bs) { if (seen.has(b.id)) problems.push({ kind: "duplicate", detail: b.id }); seen.add(b.id); }
+    const mods = bs.filter(isModuleBlock), deps = new Map();
+    for (const b of mods) {
+      try { parse(b.content); } catch (e) { problems.push({ kind: "syntax", detail: `${ b.id }: ${ String(e.message).split("\n")[0].slice(0, 120) }` }); continue; }
+      deps.set(b.id, importsOf(b.content));
+    }
+    let conf = null;
+    for (const b of bs.filter(b => b.id === "bootconf.json")) { try { conf = JSON.parse(b.content.trim()); break; } catch {} }
+    if (!conf) problems.push({ kind: "bootconf", detail: "no parseable bootconf.json" });
+    for (const m of conf?.mains ?? []) if (!ids.has(m)) problems.push({ kind: "missing-main", detail: `bootconf main ${ m } not embedded` });
+    const token = String(conf?.hash ?? "").match(TOKEN);
+    if (token) problems.push({ kind: "pairing-token", detail: `bootconf hash carries a pairing token (${ token[0].slice(1) }); remove '&cc=…' from it` });
+    // only the closure that bootconf's mains reach runs at boot
+    const reached = new Set(), queue = [...conf?.mains ?? []];
+    while (queue.length) { const id = queue.pop(); if (reached.has(id) || !deps.has(id)) continue; reached.add(id); queue.push(...deps.get(id)); }
+    const orderOf = new Map();
+    bs.forEach((b, i) => { if (!orderOf.has(b.id)) orderOf.set(b.id, i); });
+    const byId = new Map(mods.map(b => [b.id, b])), namesOf = new Map(mods.map(b => [b.id, definedNames(b.content)]));
+    for (const [id, imports] of deps) {
+      const live = reached.has(id), src = byId.get(id).content;
+      for (const dep of imports) if (!ids.has(dep)) problems.push({ kind: live ? "missing-import" : "missing-import-lazy", detail: `${ id } imports ${ dep }` });
+      for (const [dep, sym] of importedSymbols(src)) {
+        const has = namesOf.get(dep);
+        if (!has || has.has(sym) || BUILTINS.has(sym)) continue;
+        problems.push({ kind: live ? "missing-export" : "missing-export-lazy", detail: `${ id } imports ${ sym } from ${ dep }, which does not define it` });
+      }
+      for (const p of depSkew(src)) problems.push({ kind: live ? p.kind : `${ p.kind }-lazy`, detail: `${ id }: ${ p.detail }` });
+      for (const name of attachmentsOf(src)) {
+        const attId = ids.has(`${ id }/${ encodeURIComponent(name) }`) ? `${ id }/${ encodeURIComponent(name) }` : ids.has(`${ id }/${ name }`) ? `${ id }/${ name }` : null;
+        if (!attId) problems.push({ kind: live ? "missing-attachment" : "missing-attachment-lazy", detail: `${ id } needs ${ name }` });
+        else if (orderOf.get(attId) > orderOf.get(id)) problems.push({ kind: "attachment-after-module", detail: `${ id }: ${ name } is emitted after its module block` });
+      }
+    }
+    for (const b of bs) {
+      const slash = b.id.lastIndexOf("/");
+      if (slash < 0) continue;
+      const owner = b.id.slice(0, slash);
+      if (!byId.has(owner) || !resolvesContentAtBoot(byId.get(owner).content)) continue;
+      if (orderOf.get(b.id) > orderOf.get(owner)) problems.push({ kind: "attachment-after-module", detail: `${ owner }: ${ b.id.slice(slash + 1) } is emitted after its module block` });
+    }
+    const uniq = new Map();
+    for (const p of problems) uniq.set(p.kind + "\u0000" + p.detail, p);
+    return [...uniq.values()];
+  };
+})()
+)};
 const _usage = function _usage(VERSION){return(
 `lope ${ VERSION }: work with lopecode notebooks from the command line
 
@@ -463,7 +772,8 @@ usage: lope <command> [args]
   unbundle <nb.html> [dir]      write a notebook as a directory of files
   bundle <dir> [-o nb.html]     write a directory back as a notebook
   diff <addr> <addr>            the cells that differ between two copies of a module
-  outdated <nb.html> --from s   which modules are behind s, a directory of modules or a notebook
+  check <nb.html> [--base b]    the static checks of a commit: imports, files, cell inputs, a pairing token
+  outdated <nb.html> --from s   which modules are behind s: a directory of modules, a notebook or at://DID
   update <nb.html> [@mod…] --from s   take the newer ones
   publish <nb.html:@mod> --to dir     put a module into a directory of modules
   test <addr> [--filter s] …    run the test_* cells, without a browser (needs Bun)
@@ -512,7 +822,7 @@ const _testReport = function _testReport(VERSION){return(
   }
 })
 )};
-const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,moduleCells,scanBlocks,blockKinds,unbundle,bundleDir,spec,testReport,readSource,readModules,compareModules,updateModules,importsOfModule,diffCells,lopeHost){return(
+const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,moduleCells,scanBlocks,blockKinds,unbundle,bundleDir,spec,testReport,readSource,readModules,compareModules,updateModules,importsOfModule,diffCells,preflight,lopeHost){return(
 (() => {
   const fs = lopeHost.fs;
   const kb = n => n < 1024 ? `${ n } B` : n < 1048576 ? `${ (n / 1024).toFixed(1) } KB` : `${ (n / 1048576).toFixed(1) } MB`;
@@ -558,7 +868,7 @@ const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,mod
           return { out: JSON.stringify(specs, null, 2), err: skipped.join("\n") || undefined };
         }
         const a = parseAddress(args[0]);
-        const html = readSource(a.notebook).html;
+        const html = (await readSource(a.notebook)).html;
         if (!a.id) {
           const info = notebookInfo(html);
           if (json) return JSON.stringify(info, null, 2);
@@ -593,7 +903,7 @@ const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,mod
         if (args.length !== 1) return null;
         const a = parseAddress(args[0]);
         if (!a.id) return { code: 2, err: "lope cat: give an address inside the notebook, e.g. nb.html:@user/module (lope ls nb.html lists them)" };
-        const html = readSource(a.notebook).html;
+        const html = (await readSource(a.notebook)).html;
         const b = findBlock(html, a.id);
         if (!b) throw new Error(`${ a.notebook } has no block ${ a.id }`);
         let out;
@@ -653,7 +963,7 @@ const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,mod
         const [a, b] = args.map(parseAddress);
         b.id ??= a.id;
         if (!a.id || a.cell || b.cell) return { code: 2, err: "lope diff: give a module, e.g. nb.html:@user/mod other.html" };
-        const [p, q] = [a, b].map(x => { const { html } = readSource(x.notebook), m = readModules(html).get(x.id); if (!m) throw new Error(`${ x.notebook } has no module ${ x.id }`); return { html, files: m.files }; });
+        const [p, q] = await Promise.all([a, b].map(async x => { const { html } = await readSource(x.notebook), m = readModules(html).get(x.id); if (!m) throw new Error(`${ x.notebook } has no module ${ x.id }`); return { html, files: m.files }; }));
         const d = diffCells(await moduleCells(a.notebook, a.id, p.html), await moduleCells(b.notebook, b.id, q.html));
         d.files = [...new Set([...p.files.keys(), ...q.files.keys()])].filter(n => p.files.get(n)?.hash !== q.files.get(n)?.hash);
         if (json) return JSON.stringify(d, null, 2);
@@ -663,18 +973,21 @@ const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,mod
       }
     },
     outdated: {
-      args: "<nb.html> --from <dir|nb.html> [--json]",
+      args: "<nb.html> --from <dir|nb.html|at://DID> [--json]",
       help: `Compare the notebook's modules with the same modules in a source. Modules the source does not have are not listed.
-With a directory of modules (lope publish makes one), which keeps the hashes of earlier versions:
+With a directory of modules (lope publish makes one), which keeps the hashes of earlier versions, or at://DID, the
+com.lopecode.module records of that repo (the newest of an id is the latest, and the records its prev names the earlier):
   old        the notebook has a version the source had before; lope update takes the newer one
   changed    it has a version the source never had: changed here, or in a copy of it
 With a notebook, which keeps none, a difference is only: differs.
   draft      the notebook's sibling .json names it in "draft": [ids]: meant to be different, so not listed
+A record names no state: from at://DID, a file that is neither the latest nor an earlier version is taken for the
+notebook's own, and not listed.
 Exit code 3 when a module is listed.`,
       async run(args) {
         const json = has(args, "--json"), from = flag(args, "--from");
         if (args.length !== 1 || !from) return null;
-        const rows = withDrafts(args[0], compareModules(read(args[0]), readSource(from)));
+        const html = read(args[0]), rows = withDrafts(args[0], compareModules(html, await readSource(from, html)));
         const out = rows.filter(r => r.state !== "current" && r.state !== "draft"), drafts = rows.filter(r => r.state === "draft").length, code = out.length ? 3 : 0;
         if (json) return { out: JSON.stringify(rows, null, 2), code };
         const w = Math.max(0, ...out.map(r => r.id.length));
@@ -682,7 +995,7 @@ Exit code 3 when a module is listed.`,
       }
     },
     update: {
-      args: "<nb.html> [@user/mod…] --from <dir|nb.html> [--files] [--dry-run] [-o out.html]",
+      args: "<nb.html> [@user/mod…] --from <dir|nb.html|at://DID> [--files] [--dry-run] [-o out.html]",
       help: `Replace the notebook's old modules (see lope outdated) with the source's, all together, and add what they import that the notebook lacks. Nothing else in the file changes.
 With no module named, only those that are "old" are taken. A "changed", "differs" or "draft" module is replaced only when it is named, and what it held is lost.
 --files takes only the files that the named modules lack or have an earlier version of, and leaves their code.
@@ -692,7 +1005,7 @@ A file the source lists as state, such as saved settings, is kept. When a new ve
         const [nb, ...named] = args;
         if (filesOnly && !named.length) return { code: 2, err: "lope update: --files needs the modules by name" };
         if (!nb || !from || named.some(n => n.startsWith("-"))) return null;
-        const html = read(nb), source = readSource(from), rows = withDrafts(nb, compareModules(html, source));
+        const html = read(nb), source = await readSource(from, html), rows = withDrafts(nb, compareModules(html, source));
         for (const n of named) if (!rows.some(r => r.id === n)) throw new Error(`${ n } is not in both ${ nb } and ${ from }`);
         const take = rows.filter(r => r.state !== "current" && (named.length ? named.includes(r.id) : r.state === "old"));
         const left = named.length ? [] : rows.filter(r => r.state !== "current" && r.state !== "old" && r.what.length);
@@ -838,6 +1151,28 @@ Exit code 3 when a test failed or timed out, or --baseline found a regression.`,
         return { out: lines.join("\n"), code };
       }
     },
+    check: {
+      args: "<nb.html> [--base <base.html>] [--json]",
+      help: `Check a notebook as a lopebooks commit does, statically, with no browser: every module block parses, every import, main and
+file attachment is embedded, each cell's inputs match what its body uses, and bootconf's hash holds no pairing token.
+A finding in a module that bootconf's mains do not reach ends in -lazy: it never runs at boot, and does not fail.
+  --base <base.html>  the notebook this one was made from: a finding it has as well is old, and does not fail
+  --json              { notebook, base?, findings: [{ kind, detail, fails }], failing }
+Exit code 3 when a finding fails.`,
+      async run(args) {
+        const json = has(args, "--json"), base = flag(args, "--base");
+        if (args.length !== 1 || base === "") return null;
+        const key = p => `${ p.kind }\u0000${ p.detail }`;
+        const had = base == null ? new Set() : new Set(preflight(read(base)).map(key));
+        const findings = preflight(read(args[0])).map(p => ({ ...p, fails: !p.kind.endsWith("-lazy") && !had.has(key(p)) }));
+        const failing = findings.filter(f => f.fails).length, code = failing ? 3 : 0;
+        if (json) return { out: JSON.stringify({ notebook: args[0], ...(base != null ? { base } : {}), findings, failing }, null, 2), code };
+        const w = Math.max(0, ...findings.map(f => f.kind.length));
+        const lines = findings.map(f => `${ f.fails ? (base != null ? "NEW " : "FAIL") : "    " } ${ f.kind.padEnd(w) }  ${ f.detail }`);
+        lines.push(`${ findings.length } findings, ${ failing } failing${ base != null ? `, ${ findings.filter(f => had.has(key(f))).length } also in ${ base }` : "" }`);
+        return { out: lines.join("\n"), code };
+      }
+    },
     version: { args: "", help: "Print the version.", async run(args) { return args.length ? null : VERSION; } },
     help: {
       args: "[command]",
@@ -882,19 +1217,23 @@ export default function define(runtime, observer) {
   $def("_moduleCells", "moduleCells", ["lopeHost"], _moduleCells);
   $def("_spec", "spec", ["extractModuleInfo","lopeHost"], _spec);
   $def("_testReport", "testReport", ["VERSION"], _testReport);
-  $def("_readSource", "readSource", ["lopeHost"], _readSource);
+  $def("_readSource", "readSource", ["lopeHost","readModules"], _readSource);
   $def("_readModules", "readModules", ["scanBlocks","blockKinds","lopeHost"], _readModules);
   $def("_compareModules", "compareModules", ["readModules"], _compareModules);
   $def("_importsOfModule", "importsOfModule", ["extractModuleInfo"], _importsOfModule);
   $def("_updateModules", "updateModules", ["scanBlocks","readModules","importsOfModule","lopemodule"], _updateModules);
   $def("_diffCells", "diffCells", [], _diffCells);
+  $def("_preflight", "preflight", ["acorn","acorn_walk","scanBlocks"], _preflight);
   $def("_usage", "usage", ["VERSION"], _usage);
-  $def("_commands", "commands", ["VERSION","usage","parseAddress","notebookInfo","moduleCells","scanBlocks","blockKinds","unbundle","bundleDir","spec","testReport","readSource","readModules","compareModules","updateModules","importsOfModule","diffCells","lopeHost"], _commands);
+  $def("_commands", "commands", ["VERSION","usage","parseAddress","notebookInfo","moduleCells","scanBlocks","blockKinds","unbundle","bundleDir","spec","testReport","readSource","readModules","compareModules","updateModules","importsOfModule","diffCells","preflight","lopeHost"], _commands);
   $def("_main", "main", ["argv","commands","usage"], _main);
   main.define("bundle", ["module @tomlarkworthy/exporter-3", "@variable"], (_, v) => v.import("bundle", _));
   main.define("lopemodule", ["module @tomlarkworthy/exporter-3", "@variable"], (_, v) => v.import("lopemodule", _));
   main.define("diskDataUrl", ["module @tomlarkworthy/exporter-3", "@variable"], (_, v) => v.import("diskDataUrl", _));
   main.define("module @tomlarkworthy/observablejs-toolchain", async () => runtime.module((await import("/@tomlarkworthy/observablejs-toolchain.js?v=4")).default));
   main.define("extractModuleInfo", ["module @tomlarkworthy/observablejs-toolchain", "@variable"], (_, v) => v.import("extractModuleInfo", _));
+  main.define("module @tomlarkworthy/acorn-8-11-3", async () => runtime.module((await import("/@tomlarkworthy/acorn-8-11-3.js?v=4")).default));
+  main.define("acorn", ["module @tomlarkworthy/acorn-8-11-3", "@variable"], (_, v) => v.import("acorn", _));
+  main.define("acorn_walk", ["module @tomlarkworthy/acorn-8-11-3", "@variable"], (_, v) => v.import("acorn_walk", _));
   return main;
 }

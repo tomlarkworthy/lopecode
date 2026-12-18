@@ -445,3 +445,166 @@ export default function define(runtime, observer) {
 test("outdated, update, publish, diff: a missing argument is exit 2", () => {
   for (const a of [["outdated", NB], ["update", NB], ["publish", `${NB}:@tomlarkworthy/exporter-3`], ["diff", NB]]) assert.equal(lope(...a).status, 2, a.join(" "));
 });
+
+// --- check: the static checks of a commit
+const cell = (name, inputs, params, body) => ({ name, inputs, params, body });
+const cells = (id, list, { imports = [], enc } = {}) => block(id, "application/javascript", `${list.map((c, i) => `const _c${i} = function _c${i}(${c.params.join(",")}){return(\n${c.body}\n)};`).join("\n")}
+export default function define(runtime, observer) {
+  const main = runtime.module();
+  const $def = (pid, name, deps, fn) => {
+    main.variable(observer(name)).define(name, deps, fn).pid = pid;
+  };
+${list.map((c, i) => `  $def("_c${i}", ${JSON.stringify(c.name)}, ${JSON.stringify(c.inputs)}, _c${i});\n`).join("")}${imports.map((d) => `  main.define("module ${d}", async () => runtime.module((await import("/${d}.js?v=4")).default));\n`).join("")}  return main;
+}`, enc).trimEnd();
+const checked = (t, name, blocks, conf = '{"mains":["@a/app"]}') => {
+  const p = join(t, name);
+  writeFileSync(p, `<!DOCTYPE html>\n<html><head><title>t</title></head><body>\n${blocks.join("\n\n")}\n${block("bootconf.json", "application/json", conf)}</body></html>\n`);
+  return p;
+};
+const findings = (r) => JSON.parse(r.stdout).findings.map((f) => `${f.fails ? "!" : " "}${f.kind}: ${f.detail}`);
+test("check: an undeclared name, an unused input, a missing import and a pairing token; a module nothing boots is -lazy", () => {
+  const t = mkdtempSync(join(tmpdir(), "lope-check-"));
+  try {
+    const good = [cell("a", [], [], "1"), cell("b", ["a"], ["a"], "a + 1")];
+    const ok = checked(t, "ok.html", [cells("@a/app", good)]);
+    const r0 = lope("check", ok, "--json");
+    assert.equal(r0.status, 0, r0.stderr);
+    assert.deepEqual(JSON.parse(r0.stdout), { notebook: ok, findings: [], failing: 0 });
+    const bad = checked(t, "bad.html", [
+      cells("@a/app", [...good, cell("test_c", ["a"], [], "_closureId(1)"), cell("d", ["b"], ["b"], "ClipboardEvent")], { imports: ["@a/gone"] }),
+      cells("@a/lazy", [cell("e", [], [], "nothing")]),
+    ], '{"mains":["@a/app"],"hash":"#view=R100(S50(@a/app))&cc=LOPE-60980-SJCZ"}');
+    const r = lope("check", bad, "--json");
+    assert.equal(r.status, 3, r.stderr);
+    assert.deepEqual(findings(r).sort(), [
+      "!missing-import: @a/app imports @a/gone",
+      "!pairing-token: bootconf hash carries a pairing token (cc=LOPE-60980-SJCZ); remove '&cc=…' from it",
+      "!undeclared-ref: @a/app: d references ClipboardEvent, which is not one of its inputs",
+      "!undeclared-ref: @a/app: test_c references _closureId, which is not one of its inputs",
+      "!unused-dep: @a/app: d declares b (a cell here) but never uses it",
+      "!unused-dep: @a/app: test_c declares a (a cell here) but has no parameter for it",
+      " undeclared-ref-lazy: @a/lazy: e references nothing, which is not one of its inputs",
+    ].sort());
+    assert.equal(JSON.parse(r.stdout).failing, 6);
+    assert.match(lope("check", bad).stdout, /^FAIL undeclared-ref .*_closureId/m);
+  } finally { rmSync(t, { recursive: true, force: true }); }
+});
+test("check --base: only what the base lacks fails; a page served for download (data-encoding=\"text\") is checked as well", () => {
+  const t = mkdtempSync(join(tmpdir(), "lope-check-"));
+  try {
+    const had = cell("old", [], [], "oldName");
+    const base = checked(t, "base.html", [cells("@a/app", [had], { enc: "text" })]);
+    const fix = checked(t, "fix.html", [cells("@a/app", [had, cell("test_new", [], [], "_2w4gjy()")], { enc: "text" })]);
+    const r = lope("check", fix, "--base", base, "--json");
+    assert.equal(r.status, 3, r.stderr);
+    assert.deepEqual(findings(r), [" undeclared-ref: @a/app: old references oldName, which is not one of its inputs", "!undeclared-ref: @a/app: test_new references _2w4gjy, which is not one of its inputs"]);
+    assert.match(lope("check", fix, "--base", base).stdout, /^NEW  undeclared-ref .*_2w4gjy[\s\S]*2 findings, 1 failing, 1 also in /m);
+    const same = lope("check", base, "--base", base);
+    assert.equal(same.status, 0, same.stderr);
+    // so do ls and outdated: a text block of data-encoding "text" is a module
+    assert.ok(JSON.parse(lope("ls", fix, "--json").stdout).modules.some((m) => m.id === "@a/app"));
+  } finally { rmSync(t, { recursive: true, force: true }); }
+});
+test("check: a block that does not parse is a syntax finding; usage errors are exit 2", () => {
+  const t = mkdtempSync(join(tmpdir(), "lope-check-"));
+  try {
+    const p = checked(t, "s.html", [block("@a/app", "application/javascript", "export default function define( {").trimEnd()]);
+    const r = lope("check", p, "--json");
+    assert.equal(r.status, 3);
+    assert.deepEqual(findings(r).map((f) => f.split(":")[0]), ["!syntax"]);
+    assert.equal(lope("check").status, 2);
+    assert.equal(lope("check", p, "--base").status, 2);
+    assert.equal(lope("check", join(t, "none.html")).status, 1);
+  } finally { rmSync(t, { recursive: true, force: true }); }
+});
+
+// --- outdated and update from at://DID: a PLC and a PDS on localhost, serving com.lopecode.module records
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { createHash } from "node:crypto";
+const cidOf = (bytes) => {
+  const all = Buffer.concat([Buffer.from([1, 0x55, 0x12, 0x20]), createHash("sha256").update(bytes).digest()]), A = "abcdefghijklmnopqrstuvwxyz234567";
+  let out = "b", bits = 0, value = 0;
+  for (const x of all) { value = ((value << 8) | x) & 0xffff; bits += 8; while (bits >= 5) { out += A[(value >>> (bits - 5)) & 31]; bits -= 5; } }
+  return bits > 0 ? out + A[(value << (5 - bits)) & 31] : out;
+};
+const lopeAsync = (env, ...a) => new Promise((done) => {
+  const p = spawn(RUN[0], [...RUN.slice(1), ...a], { env: { ...process.env, ...env } });
+  let stdout = "", stderr = "";
+  p.stdout.on("data", (d) => (stdout += d)); p.stderr.on("data", (d) => (stderr += d));
+  p.on("close", (status) => done({ status, stdout, stderr }));
+});
+const moduleText = (id, { value = "1", imports = [] } = {}) => mod(id, { value, imports }).replace(/^[\s\S]*?\n>\n/, "").replace(/\n<\/scr[\s\S]*$/, "");
+async function atRepo(f) {
+  const did = "did:plc:test", blobs = new Map(), records = [], served = { blobs: 0 };
+  let n = 0, tamper = null;
+  const blob = (bytes, mimeType) => { const b = Buffer.from(bytes), cid = cidOf(b); blobs.set(cid, b); return { $type: "blob", ref: { $link: cid }, mimeType, size: b.length }; };
+  const put = (id, text, { prev, files = {}, imports = [] } = {}) => {
+    const rkey = `3k${String(++n).padStart(11, "a")}`, uri = `at://${did}/com.lopecode.module/${rkey}`;
+    const value = { $type: "com.lopecode.module", id, source: blob(text + "\n", "text/javascript"), imports, createdAt: `2026-12-${String(n).padStart(2, "0")}T00:00:00.000Z`,
+      attachments: Object.entries(files).map(([name, text]) => ({ name, encoding: "base64", blob: blob(text, "text/plain") })), ...(prev ? { prev: { uri: prev.uri, cid: "x" } } : {}) };
+    const r = { uri, cid: "c" + n, value };
+    records.push(r);
+    return r;
+  };
+  const server = createServer((req, res) => {
+    const u = new URL(req.url, "http://x"), q = (k) => u.searchParams.get(k), send = (code, body) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
+    if (u.pathname === `/${did}`) return send(200, { id: did, service: [{ id: "#atproto_pds", type: "AtprotoPersonalDataServer", serviceEndpoint: `http://127.0.0.1:${server.address().port}` }] });
+    if (u.pathname === "/xrpc/com.atproto.repo.listRecords") {
+      // one record a page, newest first, to read the cursor
+      const all = [...records].reverse(), at = Number(q("cursor") ?? 0);
+      return send(200, { records: all.slice(at, at + 1), ...(at + 1 < all.length ? { cursor: String(at + 1) } : {}) });
+    }
+    if (u.pathname === "/xrpc/com.atproto.repo.getRecord") { const r = records.find((r) => r.uri.endsWith("/" + q("rkey"))); return r ? send(200, r) : send(400, { error: "RecordNotFound" }); }
+    if (u.pathname === "/xrpc/com.atproto.sync.getBlob") { served.blobs++; const b = blobs.get(q("cid")); res.writeHead(b ? 200 : 404); return res.end(b && q("cid") === tamper ? Buffer.concat([b, Buffer.from(" ")]) : b); }
+    send(404, {});
+  });
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  const t = mkdtempSync(join(tmpdir(), "lope-at-"));
+  try {
+    const env = { LOPE_PLC: `http://127.0.0.1:${server.address().port}` };
+    await f({ t, did, put, env, served, tamper: (cid) => (tamper = cid), nb: (name, ...blocks) => { writeFileSync(`${t}/${name}`, page(blocks)); return `${t}/${name}`; },
+      lope: (...a) => lopeAsync(env, ...a), state: async (path) => Object.fromEntries(JSON.parse((await lopeAsync(env, "outdated", path, "--from", `at://${did}`, "--json")).stdout).map((r) => [r.id, r.state])) });
+  } finally { server.close(); rmSync(t, { recursive: true, force: true }); }
+}
+test("outdated --from at://DID: the newest record is the latest, the records its prev names are earlier, over pages", () => atRepo(async ({ did, put, nb, lope, state }) => {
+  const v1 = put("@a/m", moduleText("@a/m")), v2 = put("@a/m", moduleText("@a/m", { value: "2" }), { prev: v1 });
+  put("@a/m", moduleText("@a/m", { value: "3" }), { prev: v2 });
+  put("@a/other", moduleText("@a/other"));
+  assert.deepEqual(await state(nb("1.html", mod("@a/m"))), { "@a/m": "old" });
+  assert.deepEqual(await state(nb("2.html", mod("@a/m", { value: "2" }))), { "@a/m": "old" });
+  assert.deepEqual(await state(nb("3.html", mod("@a/m", { value: "3" }))), { "@a/m": "current" });
+  assert.deepEqual(await state(nb("9.html", mod("@a/m", { value: "9" }), mod("@a/mine"))), { "@a/m": "changed" });
+  const r = await lope("outdated", nb("1.html", mod("@a/m")), "--from", `at://${did}`);
+  assert.equal(r.status, 3, r.stderr);
+  assert.match(r.stdout, /^old +@a\/m +code$/m);
+  assert.equal((await lope("outdated", nb("3.html", mod("@a/m", { value: "3" })), "--from", `at://${did}`)).status, 0);
+}));
+test("update --from at://DID takes the newest record and what it imports that the notebook lacks", () => atRepo(async ({ did, put, nb, lope, state }) => {
+  const v1 = put("@a/m", moduleText("@a/m"));
+  const dep = put("@a/dep", moduleText("@a/dep"));
+  put("@a/m", moduleText("@a/m", { value: "2", imports: ["@a/dep"] }), { prev: v1, imports: [{ id: "@a/dep", ref: { uri: dep.uri, cid: dep.cid } }] });
+  const p = nb("1.html", mod("@a/app", { imports: ["@a/m"] }), mod("@a/m"));
+  const r = await lope("update", p, "--from", `at://${did}`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /updated @a\/m\nadded @a\/dep, which they import/);
+  assert.deepEqual(await state(p), { "@a/m": "current", "@a/dep": "current" });
+}));
+test("from at://DID a file is judged by its versions, one that no record had is the notebook's own; a blob of other bytes is refused", () => atRepo(async ({ did, put, nb, lope, state, served, tamper }) => {
+  const v1 = put("@a/m", moduleText("@a/m"), { files: { "a.txt": "one", "saved.json": "theirs" } });
+  const v2 = put("@a/m", moduleText("@a/m"), { prev: v1, files: { "a.txt": "two", "saved.json": "theirs" } });
+  assert.deepEqual(await state(nb("old.html", file("@a/m/a.txt", "one"), file("@a/m/saved.json", "mine"), mod("@a/m"))), { "@a/m": "old" });
+  assert.deepEqual(await state(nb("own.html", file("@a/m/a.txt", "two"), file("@a/m/saved.json", "mine"), mod("@a/m"))), { "@a/m": "current" });
+  assert.deepEqual(await state(nb("lacks.html", mod("@a/m"))), { "@a/m": "old" });
+  const before = served.blobs;
+  tamper(v2.value.source.ref.$link);
+  const r = await lope("outdated", nb("x.html", mod("@a/m")), "--from", `at://${did}`);
+  assert.ok(served.blobs > before);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /has other bytes/);
+}));
+test("outdated --from at:// that is no DID: exit 1, named", () => {
+  const r = lope("outdated", NB, "--from", "at://larkworthy.bsky.social");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /give the repo by its DID/);
+});

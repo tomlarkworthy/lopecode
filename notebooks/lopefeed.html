@@ -45488,7 +45488,7 @@ const _ses_54_0 = function _markOrigins($0,setOrigins,pageSource,getRecord,textC
   for (const {id} of rows) {
     const text = document.getElementById(id)?.textContent;
     if (!text) continue;
-    const cids = await textCids(text), file = bundle?.value.files.find((f) => f.id === id && cids.includes(f.blob.ref.$link));
+    const cids = await textCids(text), file = bundle?.value.files?.find((f) => f.id === id && cids.includes(f.blob.ref.$link)); // a page opened on a module has a module record here, with no files
     const cells = await cellsDigest(await cellsOfText(cids[0], text));
     found[id] = file ? {uri: from.uri, cid: bundle.cid, blob: file.blob.ref.$link, cells, when: bundle.value.createdAt, via: "page"} : {cells, via: "start", texts: cids};
   }
@@ -45576,12 +45576,12 @@ const _ses_63_0 = function _pageRows($0,runtime,$1,cellsIn,cellsDigest,diffCells
   return rows.sort((a, b) => a.id < b.id ? -1 : 1);
 });};
 const _ses_64_0 = function _anonymous(md) {return (md`## Importing`);};
-const _ses_65_0 = function _anonymous(md) {return (md`The page must never hold two modules with one name: the modules that import it would use one, and a save could write the other. So a module that is already here is changed in place, cell by cell, and a new one is loaded from the same address its importers use, \`/@user/module.js?v=4\`, which gives everyone the same copy. A version that lacks a cell some other module here imports is refused.`);};
+const _ses_65_0 = function _anonymous(md) {return (md`The page must never hold two modules with one name: the modules that import it would use one, and a save could write the other. So a module that is already here is changed in place, cell by cell (or left as it is when its text is the same), and a new one is loaded from the same address its importers use, \`/@user/module.js?v=4\`, which gives everyone the same copy. A version that lacks a cell some other module here imports is refused.`);};
 const _ses_66_0 = function _refuseEdited($0) {return ((id, overwrite) => {
   const row = $0.value.find((r) => r.id === id);
   if (!overwrite && (row?.edited || row?.made)) throw Object.assign(new Error(`You changed ${id} here. Your edits to it are lost.`), {code: "Edited"});
 });};
-const _ses_67_0 = function _importFromAtproto(getModuleRecord,newestVersion,account,repositories,refuseEdited,parseAtUri,blobText,getBlob,liveModule,replacement,originOf,addBlocks,changeInPlace,runtime,importShim,setOrigins,textCids) {return (async (text, {overwrite = false} = {}) => {
+const _ses_67_0 = function _importFromAtproto(getModuleRecord,newestVersion,account,repositories,refuseEdited,parseAtUri,blobText,getBlob,liveModule,replacement,originOf,addBlocks,changeInPlace,runtime,importShim,setOrigins,textCids) {return (async (text, {overwrite = false, show = false} = {}) => { // show: the first module becomes a main even when it runs as an import
   const first = text.startsWith("at://") ? await getModuleRecord(text) : await newestVersion(text, [...new Set([account()?.did, ...repositories].filter(Boolean))]);
   if (!first) throw new Error("No version of " + text + " was found. A name is looked up in your repository and in lopecode’s; for another author’s module, give its at:// address.");
   const queue = [first], got = {}, absent = new Set();
@@ -45599,10 +45599,11 @@ const _ses_67_0 = function _importFromAtproto(getModuleRecord,newestVersion,acco
       if (version) queue.push(version); else absent.add(dep.id);
     }
   }
-  const origins = {}, live = {}, same = new Set();
+  const origins = {}, live = {}, same = new Set(), booted = [], ran = {};
   for (const [id, {record, source}] of Object.entries(got)) {
-    const module = liveModule(id), here = document.getElementById(id)?.textContent;
-    if (!overwrite && module && here && (await textCids(here)).includes(record.value.source.ref.$link)) same.add(id); // this version already runs: nothing to change (a replace asked over edits still replaces)
+    const module = ran[id] = liveModule(id), here = document.getElementById(id)?.textContent;
+    const cids = here ? [...await textCids(here), ...await textCids(here + "\n")] : []; // a page block may have lost the text's last newline
+    if (!overwrite && cids.includes(record.value.source.ref.$link)) same.add(id); // the page has this version: nothing to change (a replace asked over edits still replaces)
     else if (module) live[id] = await replacement(id, module, source); // a refusal comes before anything is changed
     origins[id] = await originOf(record, record.value.source.ref.$link, source, "import");
   }
@@ -45610,14 +45611,18 @@ const _ses_67_0 = function _importFromAtproto(getModuleRecord,newestVersion,acco
   // every new block is in the page before any of them runs, so they find each other
   for (const [id, {source, files}] of Object.entries(got)) if (!live[id] && !same.has(id)) addBlocks(id, source, files);
   for (const id of Object.keys(got).reverse()) {
-    if (same.has(id)) {}
-    else if (live[id]) await changeInPlace(id, live[id], got[id].files);
-    else if (id === first.value.id) runtime.mains.set(id, runtime.module((await importShim("/" + id + ".js?v=4")).default));
+    if (live[id]) await changeInPlace(id, live[id], got[id].files);
+    if (id === first.value.id && !runtime.mains.has(id) && (show || !ran[id])) { // a module that already runs is named a main, not loaded twice
+      runtime.mains.set(id, ran[id] || runtime.module((await importShim("/" + id + ".js?v=4")).default));
+      booted.push(id);
+    }
     setOrigins({[id]: origins[id]});
   }
-  return {imported: Object.keys(got), absent: [...absent], first: first.value.id, kept: [...same]};
+  return {imported: Object.keys(got), absent: [...absent], first: first.value.id, kept: [...same], booted};
 });};
-const _ses_67_1 = function _anonymous(md) {return (md`How an open works: the bundle's modules that the page lacks are added as blocks, and its mains that are not running boot. A module the page already runs keeps the page's copy; it is listed under \`differs\` when its text is not the bundle's; the session panel shows that list. A refused or failed \`?open\` is shown in the session panel.`);};
+const _ses_67_1 = function _anonymous(md) {return (md`How an open works: the bundle's modules that the page lacks are added as blocks, and its mains that are not running boot. A module the page already runs keeps the page's copy; it is listed under \`differs\` when its text is not the bundle's; the session panel shows that list. A refused or failed \`?open\` is shown in the session panel.
+
+A module version opens as Add imports it, with \`show\`, so the other way round: the opened module replaces the page's copy when its text differs, and is left as it is (\`kept\`) when the text is the same. Either way it becomes one of the page's mains (\`booted\` when it was not), so the layout can show it. A module it imports that the page has is used as the page has it, whatever version the record names, and is not listed: a module open reports no \`differs\`.`);};
 const _ses_67_2 = function _openBundle(getRecord,parseAtUri,blobText,getBlob,textCids,liveModule,addBlocks,runtime,importShim,cellsDigest,cellsOfText,setOrigins,identityOf,$0,Event) {return (async (uri) => {
   const {did, collection} = parseAtUri(uri);
   if (collection !== "com.lopecode.bundle") throw new Error(uri + " is not a published notebook (com.lopecode.bundle)");
@@ -45656,11 +45661,11 @@ const _ses_67_2 = function _openBundle(getRecord,parseAtUri,blobText,getBlob,tex
 });};
 const _ses_67_8 = function _openModule(parseAtUri,importFromAtproto,identityOf,$0,Event) {return (async (uri) => { // ?open of one module version: it and the modules it imports that the page lacks
   const {did} = parseAtUri(uri);
-  const {first: id, imported, absent, kept} = await importFromAtproto(uri);
+  const {first: id, imported, absent, booted, kept} = await importFromAtproto(uri, {show: true});
   const by = await identityOf(did).then((i) => i.handle, () => did);
   $0.value = {...$0.value, page: {...$0.value.page, from: {uri, by, label: "@" + by + "/" + id.split("/")[1], web: null, module: id}, differs: []}};
   $0.dispatchEvent(new Event("input"));
-  return {title: id, mains: [id], hash: "#view=S100(" + id + ",@tomlarkworthy/module-selection)", added: imported, booted: kept.includes(id) ? [] : [id], differs: [], absent};
+  return {title: id, mains: [id], hash: "#view=S100(" + id + ",@tomlarkworthy/module-selection)", added: imported, booted, kept, differs: [], absent};
 });};
 const _ses_67_5 = function _openHere() {return (({protocol, hostname}, signedIn) => { // where a notebook from ?open may run: a page that holds no sign-in
   const local = protocol === "file:" || /^(localhost|127\.0\.0\.1)$/.test(hostname) || hostname.endsWith(".localhost");

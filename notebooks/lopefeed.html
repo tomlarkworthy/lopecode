@@ -24102,6 +24102,11 @@ const _lfcard = function _card(htl,Inputs,downloadHelpers,fmtBytes,fmtRel,module
         const busy = htl.html`<span class="lf-busy" hidden></span>`;
         const openForm = Inputs.button('Open ↗', { width: 104 });
         openForm.querySelector('button').addEventListener('click', () => window.open(b.webUrl, '_blank', 'noopener'));
+        // a copy to change, on a sandbox origin of its own (lopecode.com/?open sends it there); the reader's sign-in is never beside it
+        const editHref = `https://lopecode.com/?open=${ encodeURIComponent(b.uri) }`;
+        const editForm = Inputs.button('Edit a copy ↗', { width: 140 });
+        editForm.querySelector('button').title = 'A copy to change. Your edits stay in this browser until you save them to your repository.';
+        editForm.querySelector('button').addEventListener('click', () => window.open(editHref, '_blank', 'noopener'));
         const dlForm = Inputs.button('Download', { width: 124 });
         const dlBtn = dlForm.querySelector('button');
         dlBtn.addEventListener('click', () => {
@@ -24188,6 +24193,7 @@ const _lfcard = function _card(htl,Inputs,downloadHelpers,fmtBytes,fmtRel,module
     <div class="lf-actions">
       <span class="lf-act" style="width:104px">${ openForm }</span>
       <span class="lf-act" style="width:124px">${ dlForm }</span>
+      <span class="lf-act" style="width:140px">${ editForm }</span>
       ${ busy }
       ${ previewBtn }
       ${ errSlot }
@@ -40727,7 +40733,7 @@ const _lgcad = function _cadenceMark(htl,cadence,bundles)
     <span class="lg-mono lg-fainter lg-xs">12 weeks · ${ cadence[cadence.length - 1].count } this week · ${ total } in the window · last ${ last ? last.slice(0, 10) : '—' }</span>
   </div>`;
 };
-const _lgauth = function _authStrip(htl,Inputs,currentSession,did,bskyProfile,location,loginWidget,allowSessions,openPopup,ownPlaceOnly,accountOf,isOwner,hasLegacyCrossRefs,adoptLegacyCrossRefs,permitted,$0,bundlesRefresh)
+const _lgauth = function _authStrip(htl,Inputs,currentSession,did,bskyProfile,location,loginWidget,allowSessions,openPopup,ownPlaceOnly,accountOf,isOwner,hasLegacyCrossRefs,adoptLegacyCrossRefs,permitted,$0,bundlesRefresh,signInElsewhere)
 {
     // Three states of one strip. The sign-in popover belongs to at-login: the
     // widget is mounted as-is and only its own trigger button is hidden, so the
@@ -40806,7 +40812,9 @@ const _lgauth = function _authStrip(htl,Inputs,currentSession,did,bskyProfile,lo
         idle();
     }
     const state = !currentSession ? 'out' : isOwner ? 'owner' : 'other';
-    const line = state === 'out' ? 'sign in to manage records · or browse a ledger below' : state === 'owner' ? 'this is your ledger' : 'viewing another ledger';
+    const elsewhere = state === 'out' ? signInElsewhere(location, did ? { did, handle: bskyProfile?.handle } : null) : null;
+    const line = elsewhere ? 'to manage these records, sign in on the author\'s own site · or browse a ledger below' : state === 'out' ? 'sign in to manage records · or browse a ledger below' : state === 'owner' ? 'this is your ledger' : 'viewing another ledger';
+    const signInThere = elsewhere && htl.html`<a class="lg-mono lg-xs" href=${ elsewhere } title=${ `${ location.hostname } shows every author's notebooks, so it keeps no sign-in. An author's own site shows only theirs.` }>sign in on ${ new URL(elsewhere).host } ↗</a>`;
     return htl.html`<div>
     <div class="lg-authline">
       <span style="display:inline-flex;gap:7px;align-items:center">
@@ -40816,7 +40824,7 @@ const _lgauth = function _authStrip(htl,Inputs,currentSession,did,bskyProfile,lo
       ${ state !== 'out' ? htl.html`<span class="lg-mono lg-faint lg-xs">signed in as @${ handle }</span>` : '' }
       ${ state !== 'out' ? htl.html`<span class="lg-mono lg-faint lg-xs">may write · ${ [...new Set((currentSession.scopes || []).filter(s => /^(repo|space):/.test(s)).map(s => s.split(/[:?]/)[1].replace('com.lopecode.', '')))].join(', ') || 'any record' }</span>` : '' }
       ${ state === 'owner' ? htl.html`<span class="lg-mono lg-faint lg-xs">select rows below to delete in bulk</span>` : '' }
-      <span class="lg-trigger"><span class="lg-act" style=${ `width:${ width }px` }>${ trigger }</span>${ widget }</span>
+      ${ signInThere || htl.html`<span class="lg-trigger"><span class="lg-act" style=${ `width:${ width }px` }>${ trigger }</span>${ widget }</span>` }
     </div>
     ${ viewer }
     ${ adoptRow }
@@ -41289,6 +41297,17 @@ const _b2zk1s = async function _pds(did)
     }
 };
     // A handle name: "-" is "." and "--" is "-", as brain-x-lopecode's decodeLabel reads it.
+const _lgelse = function _signInElsewhere(hostsOf) {return (
+// lopecode.com runs every author's notebooks, so it keeps no sign-in: there, the author's own site (which serves this ledger too). null elsewhere
+({hostname}, author) => author && ["lopecode.com", "www.lopecode.com", "next.lopecode.com"].includes(hostname) ? `https://${ hostsOf(author).at(-1) }/` : null
+)};
+const _lgelset = function _test_signInElsewhere_names_the_authors_site_only_on_lopecode_com(signInElsewhere) {
+  const a = {did: "did:plc:abc", handle: "a-b.example.com"}, at = (hostname) => signInElsewhere({hostname}, a);
+  const got = [at("lopecode.com"), at("next.lopecode.com"), at("a--b-example-com.lopecode.com"), at("other-example-com.lopecode.com"), at(""), at("localhost"), signInElsewhere({hostname: "lopecode.com"}, null)];
+  const want = ["https://a--b-example-com.lopecode.com/", "https://a--b-example-com.lopecode.com/", null, null, null, null, null];
+  if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(JSON.stringify(got));
+  return "lopecode.com and next: the author's site; the author's own, another author's, file and localhost: none";
+};
 const _lghosth = function _parseHostHandle(){return(
 (hostname) => {
         const host = (hostname || '').toLowerCase();
@@ -41872,7 +41891,9 @@ export default function define(runtime, observer) {
   $def("_lgprog", "loadProgress", ["ledgerView","did","pds","bskyProfile"], _lgprog);  
   $def("_lgstyle", "ledgerStyle", ["htl"], _lgstyle);  
   $def("_lgcad", "cadenceMark", ["htl","cadence","bundles"], _lgcad);  
-  $def("_lgauth", "authStrip", ["htl","Inputs","currentSession","did","bskyProfile","location","loginWidget","allowSessions","openPopup","ownPlaceOnly","accountOf","isOwner","hasLegacyCrossRefs","adoptLegacyCrossRefs","permitted","mutable bundlesRefresh","bundlesRefresh"], _lgauth);  
+  $def("_lgauth", "authStrip", ["htl","Inputs","currentSession","did","bskyProfile","location","loginWidget","allowSessions","openPopup","ownPlaceOnly","accountOf","isOwner","hasLegacyCrossRefs","adoptLegacyCrossRefs","permitted","mutable bundlesRefresh","bundlesRefresh","signInElsewhere"], _lgauth);
+  $def("_lgelse", "signInElsewhere", ["hostsOf"], _lgelse);
+  $def("_lgelset", "test_signInElsewhere_names_the_authors_site_only_on_lopecode_com", ["signInElsewhere"], _lgelset);  
   $def("_pubsect", "publishSection", ["isOwner","htl","publisher","currentSession","xrpc","loginWidget","withPermission","MutationObserver","mutable bundlesRefresh"], _pubsect);  
   $def("_bi69bn", "viewof ledgerTable", ["Inputs","rows","htl","isOwner","MutationObserver"], _bi69bn);  
   $def("_1pj7469", "ledgerTable", ["Generators","viewof ledgerTable"], _1pj7469);  

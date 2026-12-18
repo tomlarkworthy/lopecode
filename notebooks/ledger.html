@@ -1251,8 +1251,7 @@ export default function define(runtime, observer) {
 <script id="@tomlarkworthy/at-login" 
   type="text/plain"
   data-mime="application/javascript"
->
-const _1ujqe0h = function _1(md){return(
+>const _1ujqe0h = function _1(md){return(
 md`# atproto login`
 )};
 const _sx6x0d = function _loginWidgetView(loginWidget){return(
@@ -1272,6 +1271,7 @@ Two auth paths share the same output shape:
 
 Helpers:
 
+- \`signInRefused\` — a message, or \`null\`. On a \`*.sandbox-lopecode.com\` page, which runs a notebook opened for editing, it is set: the widget shows it in place of the form, and \`startOAuth\`, \`createAppPasswordSession\` (with or without \`persist\`) and \`storage.save\` throw it. \`signInRefusedAt(hostname)\` is the same rule for any host.
 - \`xrpc(session, path, init)\` — authenticated fetch (Bearer or DPoP, picked from \`session.authType\`) with refresh-on-401.
 - \`parseHandleInput(text)\` — what the handle box runs on every keystroke. Strips \`@\`, pasted bidi marks and \`bsky.app/profile/\` URLs, lowercases (the auth server matches \`login_hint\` verbatim), and returns a message for an email address, and a one-click suggestion for \`alice@bsky\` → \`alice.bsky.social\` or a bare \`alice\`. Cases: \`test_parseHandleInput\`.
 - \`searchActors(q, signal)\` — handle autocomplete from \`public.api.bsky.app\` \`app.bsky.actor.searchActorsTypeahead\`, the host \`resolvePds\` already uses. Returns \`[]\` offline. Picking a suggestion passes its DID to \`startOAuth\`, skipping handle resolution.
@@ -1291,7 +1291,7 @@ loginWidget({
 })
 \`\`\``
 )};
-const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,startOAuth,parseHandleInput,searchActors,describeLoginError,createAppPasswordSession)
+const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,startOAuth,parseHandleInput,searchActors,describeLoginError,createAppPasswordSession,signInRefused)
 {
     // Compact, popover-based login surface.
     //   - signed-out rest:  32px [● sign in ▾] button → click opens popover form
@@ -1308,6 +1308,11 @@ const _1rwo1qo = function _loginWidget(currentSession,storage,$0,dpopKeyStore,st
     };
     return ({label = 'sign in', title = 'sign in · atproto', submit = 'Continue with OAuth', note = 'DID, then bounces to your PDS.', signIn, password = !signIn} = {}) => {
         const root = document.createElement('div');
+        if (signInRefused) { // no form where no sign-in may be made
+            root.textContent = signInRefused;
+            root.style.cssText = 'font:12px/1.4 ui-monospace,monospace;opacity:.75;max-width:32em';
+            return root;
+        }
         root.style.cssText = 'position:relative;display:inline-block;font:14px Inter Tight,system-ui,sans-serif';
         const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
         const rest = document.createElement('button');
@@ -1943,9 +1948,13 @@ const _12tjl53 = function _xrpc(dpopKeyStore,storage,dpopFetch,URLSearchParams,O
         return callOnce(session.accessJwt);
     };
 };
-const _1kwp0ps = function _startOAuth(resolvePds,discoverAuthServer,dpopKeyStore,pkce,base64url,OAUTH,URLSearchParams,dpopFetch)
+const _1kwp0ps = function _startOAuth(resolvePds,discoverAuthServer,dpopKeyStore,pkce,base64url,OAUTH,URLSearchParams,dpopFetch,signInRefused)
 {
     return async (handle, opts = {}) => {
+        if (signInRefused) {
+            try { opts.popup?.close(); } catch {}
+            throw new Error(signInRefused);
+        }
         if (!handle)
             throw new Error('Handle required for OAuth login');
         // Lowercase: the auth server matches login_hint against its accounts verbatim.
@@ -2319,7 +2328,22 @@ const _1gzy5x4 = function _OAUTH(){return(
 const _1ham9hq = function _SESSION_KEY(){return(
 'atproto.session.v1'
 )};
-const _1ezww3k = function _storage(safeStorage,SESSION_KEY)
+const _atlsra = function _signInRefusedAt() {return(
+// A *.sandbox-lopecode.com page runs a notebook opened for editing: no sign-in is made or kept beside it.
+(hostname) => /\.sandbox-lopecode\.com$/.test(String(hostname).toLowerCase().replace(/\.$/, "")) ? "Sign-in is not offered on a sandbox-lopecode.com page, which runs a notebook opened for editing. Sign in on lopecode.com." : null
+)};
+const _atlsir = function _signInRefused(signInRefusedAt) {return(
+signInRefusedAt(globalThis.location?.hostname ?? "") // not the location builtin: at-login also runs headless (CI publish), where it is absent
+)};
+const _atltsr = function _test_signInRefused_on_a_sandbox_page_only(signInRefusedAt)
+{
+    for (const h of ["k3x7q2m4abcde.sandbox-lopecode.com", "K3X7Q2M4ABCDE.SANDBOX-LOPECODE.COM", "a.sandbox-lopecode.com."])
+        if (!signInRefusedAt(h)) throw new Error("not refused on " + h);
+    for (const h of ["lopecode.com", "larkworthy-bsky-social.lopecode.com", "localhost", "", "sandbox-lopecode.com.evil.test", "notsandbox-lopecode.com"])
+        if (signInRefusedAt(h)) throw new Error("refused on " + h);
+    return "3 refused, 6 offered";
+};
+const _1ezww3k = function _storage(safeStorage,SESSION_KEY,signInRefused)
 {
     return {
         // safeStorage is the renamed import from @mbostock/safe-local-storage —
@@ -2366,6 +2390,7 @@ const _1ezww3k = function _storage(safeStorage,SESSION_KEY)
             return null;
         },
         save(session) {
+            if (signInRefused) throw new Error(signInRefused);
             safeStorage.setItem(SESSION_KEY, JSON.stringify(session));
         },
         // The last handle that signed in. Kept apart from the session so
@@ -2393,8 +2418,9 @@ const _1ezww3k = function _storage(safeStorage,SESSION_KEY)
     };
 };
 
-const _apwsess = function _createAppPasswordSession(resolvePds,fetch,storage) {return(
+const _apwsess = function _createAppPasswordSession(resolvePds,fetch,storage,signInRefused) {return(
 async ({ identifier, password, persist = false } = {}) => {
+    if (signInRefused) throw new Error(signInRefused);
     // Headless/app-password login: builds the same session shape the widget
     // does. authType is load-bearing \u2014 xrpc branches on !== 'oauth'.
     if (!identifier || !password)
@@ -2610,7 +2636,7 @@ export default function define(runtime, observer) {
   $def("_1ujqe0h", null, ["md"], _1ujqe0h);  
   $def("_sx6x0d", "loginWidgetView", ["loginWidget"], _sx6x0d);  
   $def("_5tv5gg", null, ["md"], _5tv5gg);  
-  $def("_1rwo1qo", "loginWidget", ["currentSession","storage","mutable currentSession","dpopKeyStore","startOAuth","parseHandleInput","searchActors","describeLoginError","createAppPasswordSession"], _1rwo1qo);  
+  $def("_1rwo1qo", "loginWidget", ["currentSession","storage","mutable currentSession","dpopKeyStore","startOAuth","parseHandleInput","searchActors","describeLoginError","createAppPasswordSession","signInRefused"], _1rwo1qo);  
   $def("_154siwy", "session", ["currentSession"], _154siwy);  
   $def("_y11tdh", "initial currentSession", ["storage"], _y11tdh);  
   $def("_1ct4sk5", "mutable currentSession", ["Mutable","initial currentSession"], _1ct4sk5);  
@@ -2618,7 +2644,7 @@ export default function define(runtime, observer) {
   $def("_1rr72v2", null, ["md"], _1rr72v2);  
   $def("_h9oife", null, ["currentSession","htl","Inputs","ensureScopes"], _h9oife);  
   $def("_12tjl53", "xrpc", ["dpopKeyStore","storage","dpopFetch","URLSearchParams","OAUTH","mutable currentSession"], _12tjl53);  
-  $def("_1kwp0ps", "startOAuth", ["resolvePds","discoverAuthServer","dpopKeyStore","pkce","base64url","OAUTH","URLSearchParams","dpopFetch"], _1kwp0ps);  
+  $def("_1kwp0ps", "startOAuth", ["resolvePds","discoverAuthServer","dpopKeyStore","pkce","base64url","OAUTH","URLSearchParams","dpopFetch","signInRefused"], _1kwp0ps);  
   $def("_1f7wrv0", "ensureScopes", ["currentSession","startOAuth","storage","mutable currentSession"], _1f7wrv0);  
   $def("_1btf4wd", "discoverAuthServer", [], _1btf4wd);  
   $def("_wk6fyi", "dpopFetch", ["makeDPoP"], _wk6fyi);  
@@ -2628,8 +2654,11 @@ export default function define(runtime, observer) {
   $def("_xhwjxa", "base64url", [], _xhwjxa);  
   $def("_1gzy5x4", "OAUTH", [], _1gzy5x4);  
   $def("_1ham9hq", "SESSION_KEY", [], _1ham9hq);  
-  $def("_1ezww3k", "storage", ["safeStorage","SESSION_KEY"], _1ezww3k);
-  $def("_apwsess", "createAppPasswordSession", ["resolvePds","fetch","storage"], _apwsess);  
+  $def("_atlsra", "signInRefusedAt", [], _atlsra);
+  $def("_atlsir", "signInRefused", ["signInRefusedAt"], _atlsir);
+  $def("_atltsr", "test_signInRefused_on_a_sandbox_page_only", ["signInRefusedAt"], _atltsr);
+  $def("_1ezww3k", "storage", ["safeStorage","SESSION_KEY","signInRefused"], _1ezww3k);
+  $def("_apwsess", "createAppPasswordSession", ["resolvePds","fetch","storage","signInRefused"], _apwsess);  
   $def("_parsehdl", "parseHandleInput", [], _parsehdl);
   $def("_srchact", "searchActors", [], _srchact);
   $def("_loginerr", "describeLoginError", [], _loginerr);
@@ -23673,7 +23702,7 @@ const _lgcad = function _cadenceMark(htl,cadence,bundles)
     <span class="lg-mono lg-fainter lg-xs">12 weeks · ${ cadence[cadence.length - 1].count } this week · ${ total } in the window · last ${ last ? last.slice(0, 10) : '—' }</span>
   </div>`;
 };
-const _lgauth = function _authStrip(htl,Inputs,currentSession,did,bskyProfile,location,loginWidget,allowSessions,openPopup,ownPlaceOnly,accountOf,isOwner,hasLegacyCrossRefs,adoptLegacyCrossRefs,permitted,$0,bundlesRefresh)
+const _lgauth = function _authStrip(htl,Inputs,currentSession,did,bskyProfile,location,loginWidget,allowSessions,openPopup,ownPlaceOnly,accountOf,isOwner,hasLegacyCrossRefs,adoptLegacyCrossRefs,permitted,$0,bundlesRefresh,signInElsewhere)
 {
     // Three states of one strip. The sign-in popover belongs to at-login: the
     // widget is mounted as-is and only its own trigger button is hidden, so the
@@ -23752,7 +23781,9 @@ const _lgauth = function _authStrip(htl,Inputs,currentSession,did,bskyProfile,lo
         idle();
     }
     const state = !currentSession ? 'out' : isOwner ? 'owner' : 'other';
-    const line = state === 'out' ? 'sign in to manage records · or browse a ledger below' : state === 'owner' ? 'this is your ledger' : 'viewing another ledger';
+    const elsewhere = state === 'out' ? signInElsewhere(location, did ? { did, handle: bskyProfile?.handle } : null) : null;
+    const line = elsewhere ? 'to manage these records, sign in on the author\'s own site · or browse a ledger below' : state === 'out' ? 'sign in to manage records · or browse a ledger below' : state === 'owner' ? 'this is your ledger' : 'viewing another ledger';
+    const signInThere = elsewhere && htl.html`<a class="lg-mono lg-xs" href=${ elsewhere } title=${ `${ location.hostname } shows every author's notebooks, so it keeps no sign-in. An author's own site shows only theirs.` }>sign in on ${ new URL(elsewhere).host } ↗</a>`;
     return htl.html`<div>
     <div class="lg-authline">
       <span style="display:inline-flex;gap:7px;align-items:center">
@@ -23762,7 +23793,7 @@ const _lgauth = function _authStrip(htl,Inputs,currentSession,did,bskyProfile,lo
       ${ state !== 'out' ? htl.html`<span class="lg-mono lg-faint lg-xs">signed in as @${ handle }</span>` : '' }
       ${ state !== 'out' ? htl.html`<span class="lg-mono lg-faint lg-xs">may write · ${ [...new Set((currentSession.scopes || []).filter(s => /^(repo|space):/.test(s)).map(s => s.split(/[:?]/)[1].replace('com.lopecode.', '')))].join(', ') || 'any record' }</span>` : '' }
       ${ state === 'owner' ? htl.html`<span class="lg-mono lg-faint lg-xs">select rows below to delete in bulk</span>` : '' }
-      <span class="lg-trigger"><span class="lg-act" style=${ `width:${ width }px` }>${ trigger }</span>${ widget }</span>
+      ${ signInThere || htl.html`<span class="lg-trigger"><span class="lg-act" style=${ `width:${ width }px` }>${ trigger }</span>${ widget }</span>` }
     </div>
     ${ viewer }
     ${ adoptRow }
@@ -24235,6 +24266,17 @@ const _b2zk1s = async function _pds(did)
     }
 };
     // A handle name: "-" is "." and "--" is "-", as brain-x-lopecode's decodeLabel reads it.
+const _lgelse = function _signInElsewhere(hostsOf) {return (
+// lopecode.com runs every author's notebooks, so it keeps no sign-in: there, the author's own site (which serves this ledger too). null elsewhere
+({hostname}, author) => author && ["lopecode.com", "www.lopecode.com", "next.lopecode.com"].includes(hostname) ? `https://${ hostsOf(author).at(-1) }/` : null
+)};
+const _lgelset = function _test_signInElsewhere_names_the_authors_site_only_on_lopecode_com(signInElsewhere) {
+  const a = {did: "did:plc:abc", handle: "a-b.example.com"}, at = (hostname) => signInElsewhere({hostname}, a);
+  const got = [at("lopecode.com"), at("next.lopecode.com"), at("a--b-example-com.lopecode.com"), at("other-example-com.lopecode.com"), at(""), at("localhost"), signInElsewhere({hostname: "lopecode.com"}, null)];
+  const want = ["https://a--b-example-com.lopecode.com/", "https://a--b-example-com.lopecode.com/", null, null, null, null, null];
+  if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(JSON.stringify(got));
+  return "lopecode.com and next: the author's site; the author's own, another author's, file and localhost: none";
+};
 const _lghosth = function _parseHostHandle(){return(
 (hostname) => {
         const host = (hostname || '').toLowerCase();
@@ -24818,7 +24860,9 @@ export default function define(runtime, observer) {
   $def("_lgprog", "loadProgress", ["ledgerView","did","pds","bskyProfile"], _lgprog);  
   $def("_lgstyle", "ledgerStyle", ["htl"], _lgstyle);  
   $def("_lgcad", "cadenceMark", ["htl","cadence","bundles"], _lgcad);  
-  $def("_lgauth", "authStrip", ["htl","Inputs","currentSession","did","bskyProfile","location","loginWidget","allowSessions","openPopup","ownPlaceOnly","accountOf","isOwner","hasLegacyCrossRefs","adoptLegacyCrossRefs","permitted","mutable bundlesRefresh","bundlesRefresh"], _lgauth);  
+  $def("_lgauth", "authStrip", ["htl","Inputs","currentSession","did","bskyProfile","location","loginWidget","allowSessions","openPopup","ownPlaceOnly","accountOf","isOwner","hasLegacyCrossRefs","adoptLegacyCrossRefs","permitted","mutable bundlesRefresh","bundlesRefresh","signInElsewhere"], _lgauth);
+  $def("_lgelse", "signInElsewhere", ["hostsOf"], _lgelse);
+  $def("_lgelset", "test_signInElsewhere_names_the_authors_site_only_on_lopecode_com", ["signInElsewhere"], _lgelset);  
   $def("_pubsect", "publishSection", ["isOwner","htl","publisher","currentSession","xrpc","loginWidget","withPermission","MutationObserver","mutable bundlesRefresh"], _pubsect);  
   $def("_bi69bn", "viewof ledgerTable", ["Inputs","rows","htl","isOwner","MutationObserver"], _bi69bn);  
   $def("_1pj7469", "ledgerTable", ["Generators","viewof ledgerTable"], _1pj7469);  
@@ -25111,7 +25155,9 @@ We also want to capture any future changes and save them for git. We have to be 
    tag definition with provenance (historical timestamp, source: git)
 3. Scan git message history to figure out the git sourced change log (including historical timestamps).
 4. *add a listener for *new changes* made to the runtime
-   - on change, commit to git, if it did not come from git`
+   - on change, commit to git, if it did not come from git
+
+A module can load after boot, as a notebook opened into the page does. Its changes are recorded under its name, and they are replayed when it appears: replay runs again whenever a module is added, for the new modules only. A change whose module never appears on the page is not replayed and stays in the history; it is not put into another module.`
 )};
 const _i8mm9n = function _10(md){return(
 md`## Persistent Variable IDs
@@ -25356,17 +25402,18 @@ class GitEntry {
 const _yngfrp = function _replay_pid_map(){return(
 new Map()
 )};
-const _19c2k49 = function _replayGitEntries(modules,getVariableByPersistentId,runtime,replay_pid_map,GitEntry,realize,tag,historyUtils){return(
+const _19c2k49 = function _replayGitEntries(modules,getVariableByPersistentId,runtime,replay_pid_map,GitEntry,realize,tag,historyUtils,liveModules){return(
 async function replayGitEntries(gitEntries, {
   defaultModule = 'main',
   target = runtime
 } = {}) {
   const entries = Array.isArray(gitEntries) ? gitEntries : [];
   const moduleByName = new Map();
-  if (modules instanceof Map)
-    for (const [m, meta] of modules)
-      if (meta?.name)
-        moduleByName.set(meta.name, m);
+  for (const map of [liveModules?.value, modules]) // the live map first: it has modules loaded after boot
+    if (map instanceof Map)
+      for (const [m, meta] of map)
+        if (meta?.name && !moduleByName.has(meta.name))
+          moduleByName.set(meta.name, m);
   const defaultRuntimeModule = moduleByName.get(defaultModule) ?? moduleByName.get('main') ?? (modules instanceof Map ? modules.keys().next().value : null) ?? null;
   const ensureVariable = (pid, moduleName) => {
     const existing = getVariableByPersistentId(pid, target) ?? replay_pid_map.get(pid) ?? null;
@@ -25375,6 +25422,14 @@ async function replayGitEntries(gitEntries, {
         variable: existing,
         created: false,
         module: null
+      };
+    // a module loaded after boot (an opened notebook) is not here yet: wait for the replay that runs when it is, rather than file its cell elsewhere
+    if (moduleName !== defaultModule && !moduleByName.has(moduleName) && modules instanceof Map && target === runtime)
+      return {
+        variable: null,
+        created: false,
+        module: null,
+        reason: 'module not loaded'
       };
     const mod = moduleByName.get(moduleName) ?? defaultRuntimeModule;
     if (!mod)
@@ -25545,7 +25600,7 @@ async function replayGitEntries(gitEntries, {
 }
 )};
 const _7hpmkx = function _replayGitCommits(config,parseGitMessage,moduleBaseHash,GitEntry,replayGitEntries){return(
-async function replayGitCommits(commits, {repo = config?.repo, branch = config?.branch, order = 'oldest-first'} = {}) {
+async function replayGitCommits(commits, {repo = config?.repo, branch = config?.branch, order = 'oldest-first', only = null} = {}) {
   const list = Array.isArray(commits) ? commits : [];
   const ordered = order === 'newest-first' ? list.slice() : order === 'oldest-first' ? list.slice().reverse() : list.slice();
   const entries = [];
@@ -25571,6 +25626,8 @@ async function replayGitCommits(commits, {repo = config?.repo, branch = config?.
     const ts = tsSec == null ? null : tsSec * 1000;
     for (const p of byPid.values()) {
       const moduleName = p.module ?? 'main';
+      if (only && !only.has(moduleName))
+        continue;
       if (baseHashes && baseHashes[moduleName]) {
         const currentHash = moduleBaseHash(moduleName);
         if (!currentHash || currentHash !== baseHashes[moduleName]) {
@@ -25597,14 +25654,24 @@ async function replayGitCommits(commits, {repo = config?.repo, branch = config?.
   return replayGitEntries(entries);
 }
 )};
-const _1ail6g2 = function _replay_git(isOnObservableCom,modules,replayGitCommits,relevant_git_commits)
+const _1ail6g2 = async function _replay_git(isOnObservableCom,modules,replayGitCommits,relevant_git_commits,currentModules,replayedModules)
 {
   if (isOnObservableCom())
     return [];
   // doesn't work on Observablehq
   modules;
-  return replayGitCommits(relevant_git_commits, { order: 'oldest-first' });
+  // runs again when a module is added (an opened notebook): replay only modules not replayed before, since a replay redefines every cell it names.
+  // Marked before the await, so a run that starts while this one is busy does not replay them again.
+  const only = new Set([...currentModules.values()].map(m => m?.name).filter(name => name && !replayedModules.has(name)));
+  if (only.size === 0)
+    return [];
+  for (const name of only)
+    replayedModules.add(name);
+  return replayGitCommits(relevant_git_commits, { order: 'oldest-first', only });
 };
+const _lchrpm = function _replayedModules(){return(
+new Set()
+)};
 const _1rm7oy4 = function _21(md){return(
 md`## IndexDB State Explorer`
 )};
@@ -26364,6 +26431,18 @@ const _lchtnm = async function _test_replay_keeps_an_unnamed_cell_unnamed(GitEnt
   }
   return 'unnamed';
 };
+const _lchtwm = async function _test_replay_waits_for_a_module_that_is_not_loaded(GitEntry,replayGitEntries,runtime)
+{
+  // a cell of a module that is not on the page yet is not made in another module
+  const pid = '_t' + Math.random().toString(36).slice(2), before = runtime._variables.size;
+  const entry = Object.assign(new GitEntry({ repo: '/test', branch: 'test', oid: 'test', pid, module: '@test/not-loaded-' + pid }),
+    { __loaded: { _name: 'stray', _inputs: [], _definition: "() => 'stray'" } });
+  const [result] = await replayGitEntries([entry]);
+  const made = [...runtime._variables].filter((v) => v.pid === pid);
+  for (const v of made) v.delete();
+  if (result.ok || made.length) throw new Error(`replayed into another module: ${ JSON.stringify(result) }, ${ made.length } made`);
+  return result.reason;
+};
 const _lchtfa = async function _test_replay_skips_a_builtin_and_survives_an_unreadable_entry(GitEntry,replayGitEntries,runtime)
 {
   const target = new runtime.constructor(), v = target.module().variable();
@@ -26482,7 +26561,7 @@ const _qu2y2k = function _historyUtils(){return(
   }
 }
 )};
-const _5czkc4 = function _change_listener(runtime,$0,persistentId,historyUtils,$1,read,onCodeChange,playback_suspend,identity,modules,$2,Event,invalidation)
+const _5czkc4 = function _change_listener(runtime,$0,persistentId,historyUtils,$1,read,onCodeChange,playback_suspend,identity,modules,$2,Event,invalidation,liveModules)
 {
   // scan the runtime for things that were loaded before we attached the hook
   if (!this) {
@@ -26514,7 +26593,7 @@ const _5czkc4 = function _change_listener(runtime,$0,persistentId,historyUtils,$
       return;
     const pid = persistentId(v);
     const module = v._module;
-    const moduleName = modules.get(module)?.name || 'unknown';
+    const moduleName = (liveModules.value.get(module) ?? modules.get(module))?.name || [...(runtime.mains ?? [])].find(([, m]) => m === module)?.[0] || 'unknown'; // a module loaded after boot is in the live map, or a main before the map catches up
     const prov = inferProvenance(variable, previous);
     const source = prov?.source ?? 'runtime';
     // playback replays existing history; never record it as a fresh change
@@ -27021,13 +27100,14 @@ const _sjnusq = function _playback(history,html,applyHistoryState,Event,invalida
   return form;
 };
 const _x7pc8l = (G, _) => G.input(_);
-const _ncb8n9 = function _applyHistoryState(modules,playback_suspend,history,initial_state,getVariableByPersistentId,runtime,replay_pid_map,realize,tag,historyUtils)
+const _ncb8n9 = function _applyHistoryState(modules,playback_suspend,history,initial_state,getVariableByPersistentId,runtime,replay_pid_map,realize,tag,historyUtils,liveModules)
 {
   const moduleByName = new Map();
-  if (modules instanceof Map)
-    for (const [m, meta] of modules)
-      if (meta?.name)
-        moduleByName.set(meta.name, m);
+  for (const map of [liveModules?.value, modules])
+    if (map instanceof Map)
+      for (const [m, meta] of map)
+        if (meta?.name && !moduleByName.has(meta.name))
+          moduleByName.set(meta.name, m);
   const defaultMod = moduleByName.get('main') ?? (modules instanceof Map ? modules.keys().next().value : null) ?? null;
   // Reconstruct notebook state after the first `index` recorded changes, from the
   // history log + initial_state base snapshots. Entries carry no `previous` field,
@@ -27067,7 +27147,8 @@ const _ncb8n9 = function _applyHistoryState(modules,playback_suspend,history,ini
       if (!snap)
         continue;
       if (!v) {
-        const mod = moduleByName.get((last ?? first)?.module ?? 'main') ?? defaultMod;
+        const named = (last ?? first)?.module;
+        const mod = named && named !== 'main' && named !== 'unknown' ? moduleByName.get(named) : defaultMod; // a module not on the page is skipped, not filled into another
         if (!mod)
           continue;
         replay_pid_map.set(pid, v = mod.variable());
@@ -27124,9 +27205,10 @@ export default function define(runtime, observer) {
   $def("_1j8x1tu", "parseGitMessage", [], _1j8x1tu);  
   $def("_1r7lx5s", "GitEntry", ["ensure_repo","git","fs"], _1r7lx5s);  
   $def("_yngfrp", "replay_pid_map", [], _yngfrp);  
-  $def("_19c2k49", "replayGitEntries", ["modules","getVariableByPersistentId","runtime","replay_pid_map","GitEntry","realize","tag","historyUtils"], _19c2k49);  
+  $def("_19c2k49", "replayGitEntries", ["modules","getVariableByPersistentId","runtime","replay_pid_map","GitEntry","realize","tag","historyUtils","viewof currentModules"], _19c2k49);  
   $def("_7hpmkx", "replayGitCommits", ["config","parseGitMessage","moduleBaseHash","GitEntry","replayGitEntries"], _7hpmkx);  
-  $def("_1ail6g2", "replay_git", ["isOnObservableCom","modules","replayGitCommits","relevant_git_commits"], _1ail6g2);  
+  $def("_1ail6g2", "replay_git", ["isOnObservableCom","modules","replayGitCommits","relevant_git_commits","currentModules","replayedModules"], _1ail6g2);
+  $def("_lchrpm", "replayedModules", [], _lchrpm);  
   $def("_1rm7oy4", null, ["md"], _1rm7oy4);  
   $def("_m77twl", null, ["Inputs","exportToZip","fs","config","getCompactISODate"], _m77twl);  
   $def("_1ax2z4b", "repos", ["listRepos"], _1ax2z4b);  
@@ -27162,11 +27244,12 @@ export default function define(runtime, observer) {
   $def("_lh9ssh", "config", ["ensure_branch","adoptLegacyDrafts"], _lh9ssh);  
   $def("_lchadp", "adoptLegacyDrafts", ["fs","git","ensure_repo"], _lchadp);  
   $def("_lchtnm", "test_replay_keeps_an_unnamed_cell_unnamed", ["GitEntry","replayGitEntries","runtime"], _lchtnm);
+  $def("_lchtwm", "test_replay_waits_for_a_module_that_is_not_loaded", ["GitEntry","replayGitEntries","runtime"], _lchtwm);
   $def("_lchtfa", "test_replay_skips_a_builtin_and_survives_an_unreadable_entry", ["GitEntry","replayGitEntries","runtime"], _lchtfa);
   $def("_lchtbi", "test_isBuiltin_tells_a_builtin_from_a_cell", ["historyUtils","runtime"], _lchtbi);
   $def("_lchtst", "test_adoptLegacyDrafts", ["adoptLegacyDrafts","commit_changes","listCommits","git","fs"], _lchtst);  
   $def("_qu2y2k", "historyUtils", [], _qu2y2k);  
-  $def("_5czkc4", "change_listener", ["runtime","viewof initial_state","persistentId","historyUtils","viewof module_load_time","read","onCodeChange","playback_suspend","identity","modules","viewof history","Event","invalidation"], _5czkc4);  
+  $def("_5czkc4", "change_listener", ["runtime","viewof initial_state","persistentId","historyUtils","viewof module_load_time","read","onCodeChange","playback_suspend","identity","modules","viewof history","Event","invalidation","viewof currentModules"], _5czkc4);  
   $def("_1gmcocx", null, ["Inputs","history"], _1gmcocx);  
   $def("_ztvqq8", null, ["md"], _ztvqq8);  
   $def("_1klmxot", "commit_watermarks", [], _1klmxot);  
@@ -27205,10 +27288,12 @@ export default function define(runtime, observer) {
   main.define("git", ["module @tomlarkworthy/isomorphic-git-1-30-1", "@variable"], (_, v) => v.import("git", _));  
   main.define("http", ["module @tomlarkworthy/isomorphic-git-1-30-1", "@variable"], (_, v) => v.import("http", _));  
   main.define("JSZip", ["module @tomlarkworthy/jszip-3-10-1", "@variable"], (_, v) => v.import("JSZip", _));  
-  main.define("moduleMap", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("moduleMap", _));  
+  main.define("moduleMap", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("moduleMap", _));
+  main.define("viewof currentModules", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("viewof currentModules", _));
+  main.define("currentModules", ["module @tomlarkworthy/module-map", "@variable"], (_, v) => v.import("currentModules", _));  
   $def("_sjnusq", "viewof playback", ["history","html","applyHistoryState","Event","invalidation"], _sjnusq);  
   $def("_x7pc8l", "playback", ["Generators","viewof playback"], _x7pc8l);  
-  $def("_ncb8n9", "applyHistoryState", ["modules","playback_suspend","history","initial_state","getVariableByPersistentId","runtime","replay_pid_map","realize","tag","historyUtils"], _ncb8n9);  
+  $def("_ncb8n9", "applyHistoryState", ["modules","playback_suspend","history","initial_state","getVariableByPersistentId","runtime","replay_pid_map","realize","tag","historyUtils","viewof currentModules"], _ncb8n9);  
   $def("_v5cr66", "playback_suspend", [], _v5cr66);
   return main;
 }</script>

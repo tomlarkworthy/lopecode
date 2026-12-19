@@ -3,8 +3,8 @@ name: cli
 # Tests @lopecode/cli (cli/) on every change to it or to the exporter-3 notebook it is built from,
 # and publishes it to npm on a cli-v* tag:
 #   see cli/RELEASING.md; in short: bump the version, commit, git tag cli-v0.1.0 && git push origin cli-v0.1.0
-# Publishing needs an NPM_TOKEN secret on this repo: an npm granular access token with publish
-# rights to @lopecode. This workflow does not trigger atproto-publish.yml, which runs on notebooks/**.
+# Publishing uses npm trusted publishing (OIDC): no token. The package's settings on npmjs.com name this
+# repo and this file, so renaming the file stops releases. This workflow does not trigger atproto-publish.yml, which runs on notebooks/**.
 on:
   push:
     branches: [main]
@@ -59,7 +59,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write   # npm provenance
+      id-token: write   # npm trusted publishing, and provenance
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -78,8 +78,6 @@ jobs:
           echo "version=$PKG" >> "$GITHUB_ENV"
       - name: Publish to npm if the version is new
         working-directory: cli
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           if npm view "@lopecode/cli@${version}" version >/dev/null 2>&1; then

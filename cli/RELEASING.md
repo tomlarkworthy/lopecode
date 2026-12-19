@@ -16,6 +16,10 @@ the state before a release does not ship.
    The `publish` job checks that the tag matches `package.json` and publishes with provenance if
    that version is not on npm yet.
 
+The job has no npm token. It uses npm trusted publishing: the package's settings on npmjs.com (Settings, Trusted
+publishing) name the repository `tomlarkworthy/lopecode`, the workflow `cli.yml` and the action `npm publish`. A new
+entry there expires if nothing is published through it within 2 days, and npm checks it only at a publish.
+
 ## Release log
 
 - **0.1.0, 2026-12-11.** Tag `cli-v0.1.0` on 81115bd. The first attempt failed with a 403: the token

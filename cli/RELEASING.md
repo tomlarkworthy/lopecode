@@ -42,6 +42,12 @@ the state before a release does not ship.
   registry gives 404 for the version, and a second run of the job ends in `E409 Cannot publish over previously
   staged version`, which is why attempt 2 of that run is red. Wait; do not re-run.
 
+- **0.4.0, 2026-12-19.** New: `lope check` (`--base` fails only what the base lacks), and `at://DID` as a source of
+  `outdated` and `update`. A block of `data-encoding="text"` is read as text by every command. Written by a Cloud Brain
+  worker (issue `draft-publish-runs-commit-checks`) and applied from its patch. Tag `cli-v0.4.0` on 368044b; run
+  50458351281 sent it at 07:13:06Z and the registry answered 404 for it until between 07:16:58Z and 07:17:29Z. Then run
+  with `bunx` on the Fly machine.
+
 ## Checking a release from a machine with a registry filter
 
 On a machine running Aikido Device Protection, a package published in the last day or so looks

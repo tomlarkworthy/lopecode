@@ -23727,7 +23727,7 @@ export default function define(runtime, observer) {
 const _lfstyle = function _feedStyle(htl){return(
 htl.html`<style>
 .lf-root{background:var(--theme-background);color:var(--theme-foreground);font-family:var(--sans-serif);min-height:100%;padding:44px 56px 56px}
-.lf-wrap{max-width:860px;margin:0 auto;min-width:0}
+.lf-wrap{max-width:860px;margin:0 auto;min-width:0;container-type:inline-size}
 .lf-root a{color:var(--theme-foreground-focus);text-decoration:none}
 .lf-root a:hover{color:var(--theme-foreground);text-decoration:underline}
 .lf-root .lf-title a{color:var(--theme-foreground);text-decoration:none}
@@ -23761,6 +23761,15 @@ htl.html`<style>
 .lf-summary{font-family:var(--serif);font-size:17px;line-height:1.55;color:var(--theme-foreground-muted);margin:10px 0 0;max-width:640px;text-wrap:pretty}
 .lf-nosummary{margin:10px 0 0;display:flex;gap:10px;flex-wrap:wrap;align-items:baseline}
 .lf-nosummary-it{font-family:var(--serif);font-style:italic;font-size:13.5px;color:var(--theme-foreground-fainter)}
+.lf-main:has(>.lf-thumb){display:grid;grid-template-columns:minmax(0,1fr) 200px;column-gap:20px;align-items:start}
+.lf-text{grid-column:1;grid-row:1;min-width:0}
+.lf-thumb{grid-column:2;grid-row:1;margin-top:14px;line-height:0}
+.lf-thumb img{max-width:100%;max-height:200px;border-radius:3px}
+@container (max-width:640px){
+.lf-main:has(>.lf-thumb){display:block}
+.lf-thumb{display:block;height:176px}
+.lf-thumb img{max-height:176px}
+}
 .lf-actions{display:flex;align-items:center;gap:10px;margin-top:16px;flex-wrap:wrap}
 .lf-act{display:inline-flex;flex:0 0 auto}
 .lf-act form{width:100%}
@@ -23915,6 +23924,7 @@ feedRecords.map(b => {
         modules: moduleNames,
         moduleList,
         moduleText: moduleList.map(m => m.id).join(' '),
+        cover: v.coverImage?.ref?.$link || null,
         bskyPostUri: v.bskyPostUri || null,
         cid: b.cid,
         uri: b.uri,
@@ -24021,7 +24031,7 @@ const _lfthread = function _threadFor()
         };
     };
 };
-const _lfcard = function _card(htl,Inputs,downloadHelpers,fmtBytes,fmtRel,modulesTable,threadFor,openLedger)
+const _lfcard = function _card(htl,Inputs,downloadHelpers,fmtBytes,fmtRel,modulesTable,threadFor,openLedger,resolvePds)
 {
     const {downloadBundle} = downloadHelpers;
     const who = b => b.handle ? `@${ b.handle }` : b.did;
@@ -24043,6 +24053,23 @@ const _lfcard = function _card(htl,Inputs,downloadHelpers,fmtBytes,fmtRel,module
                 return;
             e.preventDefault();
             openLedger(b.handle);
+        };
+        return a;
+    };
+    // images.lopecode.com answers 404 for a cover with no com.lopecode.media record; the author's PDS still has it.
+    // The title is the same link, so this one is hidden from keyboard and screen reader.
+    const thumbOf = b => {
+        const cid = encodeURIComponent(b.cover);
+        const img = htl.html`<img src=${ `https://images.lopecode.com/${ b.did }/${ cid }` } alt="" loading="lazy">`;
+        const a = htl.html`<a class="lf-thumb" target="_blank" rel="noopener" href=${ b.webUrl } tabindex="-1" aria-hidden="true">${ img }</a>`;
+        img.onerror = async () => {
+            img.onerror = () => a.remove();
+            try {
+                const r = await resolvePds(b.did);
+                img.src = `${ r.pds || r }/xrpc/com.atproto.sync.getBlob?did=${ encodeURIComponent(b.did) }&cid=${ cid }`;
+            } catch {
+                a.remove();
+            }
         };
         return a;
     };
@@ -24173,6 +24200,7 @@ const _lfcard = function _card(htl,Inputs,downloadHelpers,fmtBytes,fmtRel,module
         };
         if (b.bskyPostUri)
             fillThread(b, threadSlot);
+        const thumb = b.cover ? thumbOf(b) : '';
         return htl.html`<article class="lf-card">
     <div class="lf-byline">
       ${ avatarOf(b) }
@@ -24182,6 +24210,9 @@ const _lfcard = function _card(htl,Inputs,downloadHelpers,fmtBytes,fmtRel,module
         <span class="lf-mono lf-fainter lf-xs">${ b.createdAt }</span>
       </span>
     </div>
+    <div class="lf-main">
+    ${ thumb }
+    <div class="lf-text">
     ${ b.idShaped ? htl.html`<div>
       <h2 class="lf-title lf-title-id"><a target="_blank" rel="noopener" href=${ b.webUrl }>${ b.title }</a></h2>
       <span class="lf-idnote">no title on the record · showing the module id</span>
@@ -24198,13 +24229,15 @@ const _lfcard = function _card(htl,Inputs,downloadHelpers,fmtBytes,fmtRel,module
       ${ previewBtn }
       ${ errSlot }
     </div>
-    ${ previewSlot }
     <div class="lf-discs">
       ${ disc('modules', 'MODULES', b.moduleList.length) }
       ${ disc('record', 'RECORD', null) }
     </div>
+    </div>
+    </div>
     ${ bodies.modules }
     ${ bodies.record }
+    ${ previewSlot }
     ${ threadSlot }
   </article>`;
     };
@@ -24435,7 +24468,7 @@ export default function define(runtime, observer) {
   main.define("module @tomlarkworthy/atproto", async () => runtime.module((await import("/@tomlarkworthy/atproto.js?v=4")).default));
   $def("_lfview", "feedView", ["htl","feedStyle","viewof search","viewof sort"], _lfview);
   $def("_lfrender", "renderList", ["htl","Inputs","feedView","rows","matches","list","limit","card","feedCursor","loadMorePage","viewof limit"], _lfrender);
-  $def("_lfcard", "card", ["htl","Inputs","downloadHelpers","fmtBytes","fmtRel","modulesTable","threadFor","openLedger"], _lfcard);
+  $def("_lfcard", "card", ["htl","Inputs","downloadHelpers","fmtBytes","fmtRel","modulesTable","threadFor","openLedger","resolvePds"], _lfcard);
   $def("_lfopen", "openLedger", ["feedView","location"], _lfopen);
   $def("_lfstyle", "feedStyle", ["htl"], _lfstyle);
   $def("_lfmodt", "modulesTable", ["Inputs","htl","fmtBytes","downloadHelpers"], _lfmodt);

@@ -52,6 +52,12 @@ entry there expires if nothing is published through it within 2 days, and npm ch
   50458351281 sent it at 07:13:06Z and the registry answered 404 for it until between 07:16:58Z and 07:17:29Z. Then run
   with `bunx` on the Fly machine.
 
+- **0.4.1, 2026-12-19.** The same CLI as 0.4.0; the first release by npm trusted publishing. Tag `cli-v0.4.1` on dd6ffdc,
+  run 50464664947, attempt 2. The attempts before it ended in `E404 … could not be found or you do not have permission`,
+  which is what npm says when the OIDC exchange is refused. With `--loglevel verbose`, which the job now has, the line before it was
+  `oidc Failed token exchange request with body message: OIDC token exchange error - package not found`: npmjs.com had
+  no trusted publisher that matched this repository and workflow. Once the owner had corrected it, a re-run published.
+
 ## Checking a release from a machine with a registry filter
 
 On a machine running Aikido Device Protection, a package published in the last day or so looks

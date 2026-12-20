@@ -129,8 +129,9 @@ export default async function (runtime, page) {   // page is the notebook's glob
 The host is happy-dom, not a browser: there is no layout (every box is 0 × 0), and scripts in an iframe
 do not run. A test that needs either fails here and may pass in a browser.
 `headless/capabilities.js` adds eight things that a browser has and happy-dom or Bun lacks, such as
-`Worker` and animation frames. To check whether one of them causes a result, take it out with
-`--without <name>`; `--gc 20` brings out faults that depend on garbage collection.
+`Worker` and animation frames, and one that happy-dom has at a cost: it searches the whole document on each
+read of `baseURI`. To check whether one of the nine causes a result, take it out with `--without <name>`;
+`--gc 20` brings out faults that depend on garbage collection.
 
 The design this comes from, with the commands still to build, is
 [COMMANDS.md](https://github.com/tomlarkworthy/lopecode-dev/blob/main/tools/lope-cli/COMMANDS.md) in lopecode-dev. The comparison of wrappers (Node, compiled Bun,

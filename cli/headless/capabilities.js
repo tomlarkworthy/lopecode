@@ -2,7 +2,7 @@
 // Moved from the SoundScript harness (lopecode-dev, tools/lang-experiment/bun-verify/capabilities.ts, 78cd25e9).
 // preBoot() patches happy-dom in this process, before its first Window; install(g, runtime) runs from
 // loadNotebook's `instrument` hook, where g(name) reads a global of the page. undo() takes a preBoot back.
-import { Node as HappyNode, Window } from "happy-dom";
+import { Document as HappyDocument, HTMLBaseElement, Node as HappyNode, Window } from "happy-dom";
 import * as HappySymbol from "happy-dom/lib/PropertySymbol.js";
 
 // es-module-shims runs an inline <script type="module-shim">; loadNotebook runs only scripts with a src, so
@@ -194,7 +194,41 @@ export const mutationObserversPastGc = {
   undo() { HappyNode.prototype[HappySymbol.observeMutations] = happyObserve; },
 };
 
-export const CAPABILITIES = [inlineModuleShim, scriptInnerHtmlIsText, frames, symbolKeysOnFormProxies, worker, realmClone, realmMessages, mutationObserversPastGc];
+// happy-dom 20.8.4 answers baseURI with a search of the whole document for <base>, and each search leaves a cache
+// entry on every element: 0.6 ms a call and 9 bytes an element on 12.6k elements, 7.6 GB of heap in one run of a
+// page that makes a link per table row. A document's connected <base> elements are counted here as they connect;
+// with none, baseURI is the location and nothing is searched.
+const baseGetter = (P) => Object.getOwnPropertyDescriptor(P, "baseURI");
+const happyBase = { node: baseGetter(HappyNode.prototype), doc: baseGetter(HappyDocument.prototype) };
+const BP = HTMLBaseElement.prototype;
+export const baseUriWithoutASearch = {
+  name: "base-uri-without-a-search",
+  install() {},
+  preBoot() {
+    const bases = new WeakMap();
+    const of = (d) => { let s = bases.get(d); if (!s) bases.set(d, (s = new Set())); return s; };
+    const hook = (sym, change) => {
+      const up = Object.getPrototypeOf(BP)[sym];
+      BP[sym] = function () { change(of(this[HappySymbol.ownerDocument]), this); return up.call(this); };
+    };
+    hook(HappySymbol.connectedToDocument, (s, e) => s.add(e));
+    hook(HappySymbol.disconnectedFromDocument, (s, e) => s.delete(e));
+    const fast = (was, docOf) => ({ configurable: true, get() {
+      const d = docOf(this);
+      return d && !bases.get(d)?.size ? this[HappySymbol.window].location.href : was.get.call(this);
+    } });
+    Object.defineProperty(HappyNode.prototype, "baseURI", fast(happyBase.node, (n) => n[HappySymbol.ownerDocument]));
+    Object.defineProperty(HappyDocument.prototype, "baseURI", fast(happyBase.doc, (d) => d));
+  },
+  undo() {
+    delete BP[HappySymbol.connectedToDocument];
+    delete BP[HappySymbol.disconnectedFromDocument];
+    Object.defineProperty(HappyNode.prototype, "baseURI", happyBase.node);
+    Object.defineProperty(HappyDocument.prototype, "baseURI", happyBase.doc);
+  },
+};
+
+export const CAPABILITIES = [inlineModuleShim, scriptInnerHtmlIsText, frames, symbolKeysOnFormProxies, worker, realmClone, realmMessages, mutationObserversPastGc, baseUriWithoutASearch];
 
 // Tests that need something this host does not supply. A failure of one is reported as a skip only when
 // `present`, a probe of the page run after the tests, finds the thing absent.

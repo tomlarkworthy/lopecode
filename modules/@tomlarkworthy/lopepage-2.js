@@ -9,7 +9,7 @@ It rests on three mechanisms, each described in its own section:
 2. **Persistent-id scroll anchoring** — when a pane's content resizes after load, the cell at the viewport top is held in place by its \`pid\`.
 3. **A layout tree** reconciled to DOM and round-tripped through the \`#view=\` DSL under loop-protected hash ownership.
 
-Dependencies: [\`runtime-sdk\`](https://observablehq.com/@tomlarkworthy/runtime-sdk) (\`persistentId\`, \`runtime\`), [\`visualizer\`](https://observablehq.com/@tomlarkworthy/visualizer) (cell rendering), [\`modules\`](https://observablehq.com/@tomlarkworthy/modules) (\`currentModules\` — incremental module discovery), [\`themes\`](https://observablehq.com/@tomlarkworthy/themes) (\`apply_theme\`). Four orthogonal feature modules are composed by import and kept reachable from \`lp2_background_jobs\`: [\`command-palette\`](https://observablehq.com/@tomlarkworthy/command-palette) (⌘K), [\`claude-code-pairing\`](https://observablehq.com/@tomlarkworthy/claude-code-pairing) (\`cc_chat\`), [\`local-change-history\`](https://observablehq.com/@tomlarkworthy/local-change-history) (edit recording/replay), and [\`editor-5\`](https://observablehq.com/@tomlarkworthy/editor-5) (\`auto_attach\` — inline cell editing).`
+Dependencies: [\`runtime-sdk\`](https://observablehq.com/@tomlarkworthy/runtime-sdk) (\`persistentId\`, \`runtime\`), [\`visualizer\`](https://observablehq.com/@tomlarkworthy/visualizer) (cell rendering), [\`modules\`](https://observablehq.com/@tomlarkworthy/modules) (\`currentModules\` — incremental module discovery), [\`themes\`](https://observablehq.com/@tomlarkworthy/themes) (\`apply_theme\`), [\`lopepage-2-config\`](#open=@tomlarkworthy/lopepage-2-config) (tab labels, header items, CSS). Four orthogonal feature modules are composed by import and kept reachable from \`lp2_background_jobs\`: [\`command-palette\`](https://observablehq.com/@tomlarkworthy/command-palette) (⌘K), [\`claude-code-pairing\`](https://observablehq.com/@tomlarkworthy/claude-code-pairing) (\`cc_chat\`), [\`local-change-history\`](https://observablehq.com/@tomlarkworthy/local-change-history) (edit recording/replay), and [\`editor-5\`](https://observablehq.com/@tomlarkworthy/editor-5) (\`auto_attach\` — inline cell editing).`
 )};
 const _1ov8ye5 = function _lp2_doc_model(md){return(
 md`### Layout model and DSL
@@ -571,8 +571,9 @@ const _1826qax = function _lp2_dragOut(exportModuleJS)
   };
   return dragOut;
 };
-const _1194mfy = function _lp2_view(lp2_host,lp2Model,lp2_installAnchor,lp2_anchor,$0,Event,lp2_getPane,lp2_dragOut,lp2_ops,linkTo,lp2_paneRegistry,lp2_renderNode,lp2_burger,lp2_add_module)
+const _1194mfy = function _lp2_view(lp2_host,lp2Model,lp2_installAnchor,lp2_anchor,$0,Event,lp2_getPane,lp2_dragOut,lp2_ops,linkTo,lp2_paneRegistry,lp2_renderNode,lp2_burger,lp2_add_module,lp2_header,lp2_styles)
 {
+  lp2_styles; // the header's stylesheet is in the document before the first render
   const host = lp2_host;
   lp2Model;
   lp2_installAnchor;
@@ -604,8 +605,8 @@ const _1194mfy = function _lp2_view(lp2_host,lp2Model,lp2_installAnchor,lp2_anch
     lp2_add_module.close();
     const firstTabs = host.querySelector('.lp2-tabs');
     if (firstTabs) {
-      firstTabs.prepend(lp2_burger.button);
-      firstTabs.appendChild(lp2_add_module.button);
+      firstTabs.prepend(lp2_burger.button, lp2_header.start);
+      firstTabs.append(lp2_add_module.button, lp2_header.end);
     }
     for (const [name, anc] of saved) {
       const entry = lp2_paneRegistry.get(name);
@@ -878,7 +879,6 @@ const _1y1ubko = function _lp2_page(apply_theme,lp2_host,commandPaletteStyles,co
     'html,body{margin:0;padding:0;max-width:100vw;}',
     '#lopepage-2 .lope-viz .observablehq{position:relative;min-height:17px;}',
     '#lopepage-2 .lope-viz .observablehq:not(.observablehq--running):not(.lope-viz-nk):empty::after{content:\'<detached>\';font-style:oblique;opacity:.5;}',
-    '#lopepage-2 .lp2-tabs button:hover{background:rgba(0,0,0,.06);}',
     '#lopepage-2 .lp2-splitter:hover{background:#bbb;}'
   ].join('\n');
   root.appendChild(style);
@@ -926,21 +926,17 @@ const _1yumqn = function _lp2_append_to_body(lp2_view,lp2_syncFromUrl,lp2_syncTo
 const _z83rug = function _29(currentModules){return(
 currentModules
 )};
-const _pve6pg = function _lp2_renderTab(navigate,location){return(
+const _pve6pg = function _lp2_renderTab(navigate,location,lp2_header){return(
 (node, i, ctx) => {
     const leaf = node.tabs[i];
     const active = node.active || 0;
     const tab = document.createElement('button');
-    tab.textContent = leaf.module.split('/').pop();
+    tab.textContent = lp2_header.label(leaf.module);
     tab.title = leaf.module + '  (drag to a pane edge to dock, or out to save as .js)';
-    Object.assign(tab.style, {
-      border: 'none',
-      padding: '4px 8px',
-      cursor: 'grab',
-      fontSize: '11px',
-      background: i === active ? 'var(--theme-background-a)' : 'transparent',
-      color: i === active ? 'var(--theme-foreground)' : 'var(--theme-foreground-faint)'
-    });
+    tab.className = 'lp2-tab';
+    tab.dataset.module = leaf.module;
+    if (i === active)
+      tab.setAttribute('aria-current', 'true');
     tab.onclick = () => {
       node.active = i;
       ctx.commit(ctx.getRoot());
@@ -974,14 +970,7 @@ const _pve6pg = function _lp2_renderTab(navigate,location){return(
     const close = document.createElement('span');
     close.textContent = '\xD7';
     close.title = 'Close';
-    Object.assign(close.style, {
-      marginLeft: '6px',
-      opacity: '.45',
-      fontWeight: '700',
-      cursor: 'pointer'
-    });
-    close.onmouseenter = () => close.style.opacity = '1';
-    close.onmouseleave = () => close.style.opacity = '.45';
+    close.className = 'lp2-tab-close';
     // don't let a grab on × start a tab drag or activate the tab
     close.addEventListener('mousedown', ev => ev.stopPropagation());
     close.addEventListener('click', ev => {
@@ -1193,14 +1182,6 @@ const _nj1uts = function _lp2_renderStack(lp2_renderTab,lp2_dropZone){return(
   });
   const tabsEl = document.createElement('div');
   tabsEl.className = 'lp2-tabs';
-  Object.assign(tabsEl.style, {
-    display: 'flex',
-    gap: '2px',
-    flex: '0 0 auto',
-    background: 'var(--theme-background-b)',
-    borderBottom: '1px solid var(--theme-foreground-fainter)',
-    overflow: 'hidden'
-  });
   const body = document.createElement('div');
   Object.assign(body.style, {
     flex: '1 1 auto',
@@ -1358,6 +1339,62 @@ const _322aeb = function _lp2_scrollToCell(lp2_anchor){return(
     window.setTimeout(attempt, 0);
   }
 )};
+const _lp2hdr0 = function _lp2_doc_header(md){return(
+md`### Header: labels, items and CSS
+
+The text of the tabs, the extra header items and the CSS of a page are in [\`lopepage-2-config\`](#open=@tomlarkworthy/lopepage-2-config), a module of its own, so a page changes its look without a change here. \`lp2_header\` and \`lp2_styles\` read it, and \`lp2_view\` depends on both: the first draw already has them.`
+)};
+const _lp2hdr1 = function _lp2_styles(lp2Css,invalidation)
+{
+  // The defaults go first in <head>, so a rule of equal specificity in lp2Css or in a notebook wins.
+  // Two classes each: enough to beat a theme's or a notebook's bare `button` rule.
+  const style = document.createElement('style');
+  style.id = 'lp2-styles';
+  style.textContent = `.lp2-stack>.lp2-tabs{display:flex;gap:2px;flex:0 0 auto;background:var(--theme-background-b);border-bottom:1px solid var(--theme-foreground-fainter);overflow:hidden}
+.lp2-tabs .lp2-tab{border:none;padding:4px 8px;cursor:grab;font-size:11px;background:transparent;color:var(--theme-foreground-faint)}
+.lp2-tabs .lp2-tab[aria-current]{background:var(--theme-background-a);color:var(--theme-foreground)}
+.lp2-tabs .lp2-tab-close{margin-left:6px;opacity:.45;font-weight:700;cursor:pointer}
+.lp2-tabs .lp2-tab-close:hover{opacity:1}
+.lp2-tabs .lp2-burger{border:none;background:transparent;padding:4px 8px;cursor:pointer;color:var(--theme-foreground);display:inline-flex;align-items:center}
+.lp2-tabs .lp2-add-module{border:none;background:transparent;padding:4px 10px;cursor:pointer;color:var(--theme-foreground);font:15px var(--sans-serif, sans-serif);line-height:1}
+.lp2-tabs :is(.lp2-header-start,.lp2-header-end){display:flex;flex:none;align-items:center;gap:inherit}
+.lp2-tabs :is(.lp2-header-start,.lp2-header-end):empty{display:none}
+.lp2-tabs .lp2-header-end{margin-left:auto;position:sticky;right:0;background:inherit}
+.lp2-tabs .lp2-header-item{padding:4px 8px;font:12px var(--sans-serif, sans-serif);color:var(--theme-foreground);text-decoration:none}`;
+  const custom = document.createElement('style');
+  custom.id = 'lp2-custom-css';
+  custom.textContent = lp2Css;
+  document.head.prepend(style);
+  document.head.append(custom);
+  invalidation.then(() => {
+    style.remove();
+    custom.remove();
+  });
+  return custom;
+};
+const _lp2hdr2 = function _lp2_header(lp2Config)
+{
+  // lp2_view docks both boxes in the first tab bar at each render
+  const { labels = {}, start = [], end = [] } = lp2Config;
+  const box = (side, items) => {
+    const el = document.createElement('span');
+    el.className = 'lp2-header-' + side;
+    el.append(...items.map(({ label, href, className }) => {
+      const item = document.createElement(href ? 'a' : 'span');
+      item.className = 'lp2-header-item' + (className ? ' ' + className : '');
+      item.textContent = label;
+      if (href)
+        item.href = href;
+      return item;
+    }));
+    return el;
+  };
+  return {
+    start: box('start', start),
+    end: box('end', end),
+    label: module => labels[module] ?? module.split('/').pop()
+  };
+};
 const _13649ph = function _lp2_doc_menu(md){return(
 md`### Burger menu (plugin registry)
 
@@ -1403,15 +1440,6 @@ const _bt1fe2 = function _lp2_burger(invalidation)
   button.setAttribute('aria-haspopup', 'true');
   button.setAttribute('aria-expanded', 'false');
   button.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 4h12M2 8h12M2 12h12"/></svg>';
-  Object.assign(button.style, {
-    border: 'none',
-    background: 'transparent',
-    padding: '4px 8px',
-    cursor: 'pointer',
-    color: 'var(--theme-foreground)',
-    display: 'inline-flex',
-    alignItems: 'center'
-  });
   const popover = document.createElement('div');
   popover.className = 'lp2-menu';
   Object.assign(popover.style, {
@@ -1696,15 +1724,6 @@ const _rrog68 = function _lp2_add_module(lp2_fileModules,createModule,runtime,re
   button.setAttribute('aria-haspopup', 'true');
   button.setAttribute('aria-expanded', 'false');
   button.textContent = '+';
-  Object.assign(button.style, {
-    border: 'none',
-    background: 'transparent',
-    padding: '4px 10px',
-    cursor: 'pointer',
-    color: 'var(--theme-foreground)',
-    font: '15px var(--sans-serif, sans-serif)',
-    lineHeight: '1'
-  });
   const popover = document.createElement('div');
   popover.className = 'lp2-menu';
   Object.assign(popover.style, {
@@ -2205,6 +2224,7 @@ export default function define(runtime, observer) {
   };
 
   main.define("module @tomlarkworthy/plugin-registry", async () => runtime.module((await import("/@tomlarkworthy/plugin-registry.js?v=4")).default));  
+  main.define("module @tomlarkworthy/lopepage-2-config", async () => runtime.module((await import("/@tomlarkworthy/lopepage-2-config.js?v=4")).default));  
   main.define("module @tomlarkworthy/runtime-sdk", async () => runtime.module((await import("/@tomlarkworthy/runtime-sdk.js?v=4")).default));  
   main.define("module @tomlarkworthy/visualizer", async () => runtime.module((await import("/@tomlarkworthy/visualizer.js?v=4")).default));  
   main.define("module @tomlarkworthy/modules", async () => runtime.module((await import("/@tomlarkworthy/modules.js?v=4")).default));  
@@ -2235,7 +2255,7 @@ export default function define(runtime, observer) {
   $def("_inou6n", "lp2_renderNode", ["lp2_renderStack","lp2_renderSplit"], _inou6n);  
   $def("_1r0c4er", "lp2_ops", [], _1r0c4er);  
   $def("_1826qax", "lp2_dragOut", ["exportModuleJS"], _1826qax);  
-  $def("_1194mfy", "lp2_view", ["lp2_host","lp2Model","lp2_installAnchor","lp2_anchor","viewof lp2Model","Event","lp2_getPane","lp2_dragOut","lp2_ops","linkTo","lp2_paneRegistry","lp2_renderNode","lp2_burger","lp2_add_module"], _1194mfy);  
+  $def("_1194mfy", "lp2_view", ["lp2_host","lp2Model","lp2_installAnchor","lp2_anchor","viewof lp2Model","Event","lp2_getPane","lp2_dragOut","lp2_ops","linkTo","lp2_paneRegistry","lp2_renderNode","lp2_burger","lp2_add_module","lp2_header","lp2_styles"], _1194mfy);  
   $def("_1bytrbx", "lp2_probe", ["lp2_view","lp2_paneRegistry"], _1bytrbx);  
   $def("_orvfgz", "lp2_doc_hash", ["md"], _orvfgz);  
   $def("_y2r8d1", "lp2_hash", ["Generators","location"], _y2r8d1);  
@@ -2247,7 +2267,7 @@ export default function define(runtime, observer) {
   $def("_12gz9ep", "lp2_background_jobs", ["commandPaletteKeybinding","cc_chat","change_listener","commit_history","replay_git","auto_attach","lp2_watchModules","lp2_menu_sync","lp2_menu_defaults","lp2_menu_clear_history","lp2_import_sync","lp2_import_drop","lp2_reading_mode","lp2_add_module_sync"], _12gz9ep);  
   $def("_1yumqn", "lp2_append_to_body", ["lp2_view","lp2_syncFromUrl","lp2_syncToUrl","lp2_page"], _1yumqn);  
   $def("_z83rug", null, ["currentModules"], _z83rug);  
-  $def("_pve6pg", "lp2_renderTab", ["navigate","location"], _pve6pg);  
+  $def("_pve6pg", "lp2_renderTab", ["navigate","location","lp2_header"], _pve6pg);  
   $def("_1tobmp", "lp2_dropZone", [], _1tobmp);  
   $def("_b408jx", "lp2_splitter", [], _b408jx);  
   $def("_nj1uts", "lp2_renderStack", ["lp2_renderTab","lp2_dropZone"], _nj1uts);  
@@ -2256,6 +2276,9 @@ export default function define(runtime, observer) {
   $def("_1hxhexc", "lp2_watchedModules", ["Generators","viewof lp2_watchedModules"], _1hxhexc);  
   $def("_16ptruj", "lp2_watchModules", ["lp2Model","currentModules","viewof lp2_watchedModules","Event"], _16ptruj);  
   $def("_322aeb", "lp2_scrollToCell", ["lp2_anchor"], _322aeb);  
+  $def("_lp2hdr0", "lp2_doc_header", ["md"], _lp2hdr0);  
+  $def("_lp2hdr1", "lp2_styles", ["lp2Css","invalidation"], _lp2hdr1);  
+  $def("_lp2hdr2", "lp2_header", ["lp2Config"], _lp2hdr2);  
   $def("_13649ph", "lp2_doc_menu", ["md"], _13649ph);  
   $def("_1uvdt3f", "lp2MenuItems", ["plugins"], _1uvdt3f);  
   $def("_qcv0dp", "lp2_registerMenuItem", ["plugins"], _qcv0dp);  
@@ -2267,6 +2290,8 @@ export default function define(runtime, observer) {
   $def("_rrog68", "lp2_add_module", ["lp2_fileModules","createModule","runtime","realize","navigate","linkTo","location","invalidation"], _rrog68);  
   $def("_1add0syn", "lp2_add_module_sync", ["lp2_add_module","currentModules"], _1add0syn);  
   main.define("plugins", ["module @tomlarkworthy/plugin-registry", "@variable"], (_, v) => v.import("plugins", _));  
+  main.define("lp2Config", ["module @tomlarkworthy/lopepage-2-config", "@variable"], (_, v) => v.import("lp2Config", _));  
+  main.define("lp2Css", ["module @tomlarkworthy/lopepage-2-config", "@variable"], (_, v) => v.import("lp2Css", _));  
   main.define("runtime", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("runtime", _));  
   main.define("importShim", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("importShim", _));  
   main.define("main", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("main", _));  

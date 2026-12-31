@@ -23894,8 +23894,8 @@ const _lfload = function _loadMorePage($0,feedCursor)
         return page.records.length;
     };
 };
-const _lfrows = function _rows(feedRecords,handles){return(
-feedRecords.map(b => {
+const _lfrowof = function _rowOf(){return(
+function rowOf(b, profile) {
     const did = b.uri.split('/')[2];
     const rkey = b.uri.split('/').pop();
     const v = b.value || {};
@@ -23906,7 +23906,6 @@ feedRecords.map(b => {
         mime: f.blob?.mimeType || ''
     }));
     const moduleNames = moduleList.filter(m => /^@[^/]+\/[^/]+$/.test(m.id) && m.mime === 'application/javascript').map(m => m.id);
-    const profile = handles.get(did);
     const title = v.title || '(untitled)';
     return {
         rkey,
@@ -23930,7 +23929,23 @@ feedRecords.map(b => {
         uri: b.uri,
         webUrl: `https://${ did.replace(/:/g, '-') }.lopecode.com/r/${ rkey }`
     };
-})
+}
+)};
+const _lfrows = function _rows(feedRecords,handles,rowOf){return(
+feedRecords.map(b => rowOf(b, handles.get(b.uri.split('/')[2])))
+)};
+const _lfmerge = function _mergeMatches(){return(
+function mergeMatches(local, remote) {
+    const seen = new Set(local.map(r => r.uri));
+    const out = local.slice();
+    for (const r of remote || []) {
+        if (!r || !r.uri || seen.has(r.uri))
+            continue;
+        seen.add(r.uri);
+        out.push(r);
+    }
+    return out;
+}
 )};
 const _lfsearch = function _viewof_search(Inputs,rows){return(
 Inputs.search(rows, {
@@ -23944,6 +23959,125 @@ Inputs.search(rows, {
 })
 )};
 const _lfsearchv = (G, _) => G.input(_);
+const _lfremoteState = function _remoteSearchState(){return(
+{ limited: false }
+)};
+const _lfremote = async function* _remoteSearch(viewofSearch, state)
+{
+    const form = viewofSearch;
+    const input = form && form.querySelector ? form.querySelector('input') : null;
+    const boxText = () => String(input && input.value || '').trim();
+    const empty = q => ({
+        q,
+        records: [],
+        profiles: []
+    });
+    let shown = '', answered = '', timer = null, controller = null, wake = null;
+    const wakeUp = () => {
+        if (wake) {
+            const w = wake;
+            wake = null;
+            w('input');
+        }
+    };
+    const onInput = () => wakeUp();
+    if (form && form.addEventListener)
+        form.addEventListener('input', onInput);
+    const waitInput = () => new Promise(res => {
+        wake = res;
+    });
+    const sleep = ms => new Promise(res => {
+        timer = setTimeout(() => {
+            timer = null;
+            res('timer');
+        }, ms);
+    });
+    const cancel = () => {
+        if (timer) {
+            clearTimeout(timer);
+            timer = null;
+        }
+        if (controller) {
+            controller.abort();
+            controller = null;
+        }
+    };
+    try {
+        yield empty('');
+        while (true) {
+            const q = boxText();
+            if (q !== shown) {
+                shown = q;
+                answered = '';
+                cancel();
+                yield empty(q);
+                continue;
+            }
+            if (q === answered || q.length < 3 || state.limited) {
+                await waitInput();
+                continue;
+            }
+            const first = await Promise.race([waitInput(), sleep(400)]);
+            if (first === 'input')
+                continue;
+            const asked = q;
+            const ctl = new AbortController();
+            controller = ctl;
+            const limitMs = setTimeout(() => ctl.abort(), 4000);
+            const request = (async () => {
+                try {
+                    const url = new URL('https://contrail.lopecode.com/xrpc/com.lopecode.bundle.search');
+                    url.searchParams.set('q', asked);
+                    url.searchParams.set('profiles', 'true');
+                    const r = await fetch(url, { signal: ctl.signal });
+                    if (r.status === 429) {
+                        state.limited = true;
+                        return null;
+                    }
+                    if (!r.ok)
+                        return null;
+                    const data = await r.json();
+                    return {
+                        records: Array.isArray(data?.records) ? data.records : [],
+                        profiles: Array.isArray(data?.profiles) ? data.profiles : []
+                    };
+                } catch {
+                    return null;
+                }
+            })();
+            const gone = await Promise.race([
+                request.then(answer => ({
+                    kind: 'answer',
+                    answer
+                })),
+                waitInput().then(() => ({
+                    kind: 'input'
+                }))
+            ]);
+            clearTimeout(limitMs);
+            if (controller === ctl)
+                controller = null;
+            if (gone.kind === 'input') {
+                ctl.abort();
+                continue;
+            }
+            answered = asked;
+            if (!gone.answer)
+                continue;
+            if (boxText() !== asked)
+                continue;
+            yield {
+                q: asked,
+                records: gone.answer.records,
+                profiles: gone.answer.profiles
+            };
+        }
+    } finally {
+        if (form && form.removeEventListener)
+            form.removeEventListener('input', onInput);
+        cancel();
+    }
+};
 const _lfsort = function _viewof_sort(Inputs){return(
 Inputs.select([
     'newest',
@@ -23959,9 +24093,25 @@ const _lflimit = function _viewof_limit(Inputs){return(
 Inputs.input(12)
 )};
 const _lflimitv = (G, _) => G.input(_);
-const _lfmatch = function _matches(search,sort){return(
-search.slice().sort(sort === 'largest' ? (x, y) => y.size - x.size : sort === 'most modules' ? (x, y) => y.moduleList.length - x.moduleList.length : (x, y) => y.when - x.when)
-)};
+const _lfmatch = function _matches(search,sort,remoteSearch,handles,rowOf,mergeMatches)
+{
+    const local = search.slice().sort(sort === 'largest' ? (x, y) => y.size - x.size : sort === 'most modules' ? (x, y) => y.moduleList.length - x.moduleList.length : (x, y) => y.when - x.when);
+    const records = remoteSearch && Array.isArray(remoteSearch.records) ? remoteSearch.records : [];
+    const profiles = remoteSearch && Array.isArray(remoteSearch.profiles) ? remoteSearch.profiles : [];
+    const remote = records.map(rec => {
+        const did = String(rec && rec.uri || '').split('/')[2];
+        const held = handles.get(did);
+        if (held)
+            return rowOf(rec, held);
+        const answer = profiles.find(p => p && p.did === did);
+        return rowOf(rec, answer ? {
+            handle: answer.handle || null,
+            displayName: answer.value && answer.value.displayName || null,
+            avatar: null
+        } : null);
+    });
+    return mergeMatches(local, remote);
+};
 const _lflist = function _list(matches,limit){return(
 matches.slice(0, limit)
 )};
@@ -24292,7 +24442,7 @@ const _lfview = function _feedView(htl,feedStyle,$0,$1)
     };
     return root;
 };
-const _lfrender = function _renderList(htl,Inputs,feedView,rows,matches,list,limit,card,feedCursor,loadMorePage,$2)
+const _lfrender = function _renderList(htl,Inputs,feedView,rows,matches,list,limit,card,feedCursor,loadMorePage,$2,search)
 {
     const p = feedView.lfParts;
     const {count, controls, matchCount, listEl, footEl, cards} = p;
@@ -24309,9 +24459,13 @@ const _lfrender = function _renderList(htl,Inputs,feedView,rows,matches,list,lim
         return 0;
     }
     controls.hidden = false;
-    matchCount.textContent = matches.length === rows.length ? '' : `${ matches.length } of ${ rows.length } match`;
+    const byMeaning = Math.max(0, matches.length - search.length);
+    matchCount.textContent = matches.length === rows.length && !byMeaning ? '' : `${ matches.length } of ${ rows.length } match${ byMeaning ? ` · ${ byMeaning } by meaning` : '' }`;
+    const keep = new Set(rows.map(r => r.uri));
+    for (const b of matches)
+        keep.add(b.uri);
     for (const uri of [...cards.keys()])
-        if (!rows.some(r => r.uri === uri))
+        if (!keep.has(uri))
             cards.delete(uri);
     // Keyed by uri and reconciled in place: a card already on the page is MOVED
     // at worst, never rebuilt, so open disclosures and a loaded preview iframe
@@ -24459,6 +24613,140 @@ const _zt9qa4 = function _downloadHelpers(DecompressionStream,Response,idb,resol
     };
 };
 
+const _lftrow = function _test_rowOf(rowOf)
+{
+    const rec = {
+        uri: 'at://did:plc:abc123/com.lopecode.bundle/demo',
+        cid: 'bafycid',
+        value: {
+            title: 'Demo',
+            description: 'A demo bundle',
+            createdAt: '2026-01-02T03:04:05.000Z',
+            files: [
+                {
+                    id: '@someone/demo',
+                    blob: {
+                        size: 1200,
+                        mimeType: 'application/javascript'
+                    }
+                },
+                {
+                    id: 'lopepage-2',
+                    blob: {
+                        size: 300,
+                        mimeType: 'application/javascript'
+                    }
+                }
+            ],
+            coverImage: {
+                ref: {
+                    $link: 'bafkcover'
+                }
+            },
+            bskyPostUri: 'at://did:plc:abc123/app.bsky.feed.post/1'
+        }
+    };
+    const row = rowOf(rec, {
+        handle: 'someone.test',
+        displayName: 'Some One',
+        avatar: 'https://example.test/a.jpg'
+    });
+    const want = {
+        rkey: 'demo',
+        did: 'did:plc:abc123',
+        handle: 'someone.test',
+        displayName: 'Some One',
+        avatar: 'https://example.test/a.jpg',
+        title: 'Demo',
+        idShaped: false,
+        summary: 'A demo bundle',
+        createdAt: '2026-01-02',
+        files: 2,
+        size: 1500,
+        moduleText: '@someone/demo lopepage-2',
+        cover: 'bafkcover',
+        bskyPostUri: 'at://did:plc:abc123/app.bsky.feed.post/1',
+        cid: 'bafycid',
+        uri: rec.uri,
+        webUrl: 'https://did-plc-abc123.lopecode.com/r/demo'
+    };
+    for (const key of Object.keys(want))
+        if (row[key] !== want[key])
+            throw new Error(`rowOf ${ key }: ${ JSON.stringify(row[key]) }, want ${ JSON.stringify(want[key]) }`);
+    if (row.modules.length !== 1 || row.modules[0] !== '@someone/demo')
+        throw new Error('rowOf modules: ' + JSON.stringify(row.modules));
+    if (row.when.toISOString() !== '2026-01-02T03:04:05.000Z')
+        throw new Error('rowOf when: ' + row.when);
+    const bare = rowOf({
+        uri: 'at://did:plc:bare/com.lopecode.bundle/oddid',
+        cid: 'c',
+        value: {
+            title: '@odd/id',
+            createdAt: '2026-02-03T00:00:00Z',
+            files: []
+        }
+    }, null);
+    if (bare.handle !== null || bare.displayName !== null || bare.avatar !== null)
+        throw new Error('rowOf without a profile kept an author');
+    if (bare.idShaped !== true)
+        throw new Error('rowOf idShaped: ' + bare.idShaped);
+    if (bare.title !== '@odd/id')
+        throw new Error('rowOf title: ' + bare.title);
+    if (bare.webUrl !== 'https://did-plc-bare.lopecode.com/r/oddid')
+        throw new Error('rowOf webUrl: ' + bare.webUrl);
+    if (bare.summary !== '' || bare.files !== 0 || bare.size !== 0 || bare.modules.length !== 0)
+        throw new Error('rowOf empty fields');
+    return 'rowOf fields and profile fallback';
+};
+const _lftmerge = function _test_mergeMatches(mergeMatches)
+{
+    const a = {
+        uri: 'at://x/a'
+    }, b = {
+        uri: 'at://x/b'
+    }, c = {
+        uri: 'at://x/c'
+    }, d = {
+        uri: 'at://x/d'
+    };
+    const local = [b, a];
+    const remote = [c, b, c, d];
+    const out = mergeMatches(local, remote);
+    if (out.map(r => r.uri).join(' ') !== 'at://x/b at://x/a at://x/c at://x/d')
+        throw new Error('mergeMatches order: ' + out.map(r => r.uri).join(' '));
+    if (local.length !== 2 || local[0] !== b || local[1] !== a)
+        throw new Error('mergeMatches changed local');
+    if (remote.length !== 4)
+        throw new Error('mergeMatches changed remote');
+    if (mergeMatches([], []).length !== 0)
+        throw new Error('mergeMatches empty');
+    if (mergeMatches([a], []).length !== 1 || mergeMatches([a], [])[0] !== a)
+        throw new Error('mergeMatches local alone');
+    return 'local then remote new, each once';
+};
+const _lftdeps = function _test_box_cells_do_not_depend_on_remote_search(rt)
+{
+    const mod = rt && rt.mains && rt.mains.get('@tomlarkworthy/lopefeed');
+    if (!mod)
+        throw new Error('@tomlarkworthy/lopefeed is not a main of this page');
+    const vars = [...rt._variables].filter(v => v._module === mod && v._name);
+    const deps = name => {
+        const v = vars.find(x => x._name === name);
+        if (!v)
+            throw new Error('no cell ' + name);
+        return (v._inputs || []).map(i => i._name);
+    };
+    for (const name of ['rows', 'handles', 'dids']) {
+        if (deps(name).includes('remoteSearch'))
+            throw new Error(name + ' depends on remoteSearch');
+    }
+    if (!deps('remoteSearch').includes('viewof search'))
+        throw new Error('remoteSearch does not read viewof search');
+    if (!deps('matches').includes('remoteSearch'))
+        throw new Error('matches does not read remoteSearch');
+    return 'rows, handles and dids do not depend on remoteSearch';
+};
+
 export default function define(runtime, observer) {
   const main = runtime.module();
   const $def = (pid, name, deps, fn) => {
@@ -24467,7 +24755,7 @@ export default function define(runtime, observer) {
 
   main.define("module @tomlarkworthy/atproto", async () => runtime.module((await import("/@tomlarkworthy/atproto.js?v=4")).default));
   $def("_lfview", "feedView", ["htl","feedStyle","viewof search","viewof sort"], _lfview);
-  $def("_lfrender", "renderList", ["htl","Inputs","feedView","rows","matches","list","limit","card","feedCursor","loadMorePage","viewof limit"], _lfrender);
+  $def("_lfrender", "renderList", ["htl","Inputs","feedView","rows","matches","list","limit","card","feedCursor","loadMorePage","viewof limit","search"], _lfrender);
   $def("_lfcard", "card", ["htl","Inputs","downloadHelpers","fmtBytes","fmtRel","modulesTable","threadFor","openLedger","resolvePds"], _lfcard);
   $def("_lfopen", "openLedger", ["feedView","location"], _lfopen);
   $def("_lfstyle", "feedStyle", ["htl"], _lfstyle);
@@ -24475,13 +24763,20 @@ export default function define(runtime, observer) {
   $def("_lfthread", "threadFor", [], _lfthread);
   $def("_lfsearch", "viewof search", ["Inputs","rows"], _lfsearch);
   $def("_lfsearchv", "search", ["Generators","viewof search"], _lfsearchv);
+  $def("_lfremoteState", "remoteSearchState", [], _lfremoteState);
+  $def("_lfremote", "remoteSearch", ["viewof search","remoteSearchState"], _lfremote);
   $def("_lfsort", "viewof sort", ["Inputs"], _lfsort);
   $def("_lfsortv", "sort", ["Generators","viewof sort"], _lfsortv);
   $def("_lflimit", "viewof limit", ["Inputs"], _lflimit);
   $def("_lflimitv", "limit", ["Generators","viewof limit"], _lflimitv);
-  $def("_lfmatch", "matches", ["search","sort"], _lfmatch);
+  $def("_lfmatch", "matches", ["search","sort","remoteSearch","handles","rowOf","mergeMatches"], _lfmatch);
   $def("_lflist", "list", ["matches","limit"], _lflist);
-  $def("_lfrows", "rows", ["feedRecords","handles"], _lfrows);
+  $def("_lfrowof", "rowOf", [], _lfrowof);
+  $def("_lfrows", "rows", ["feedRecords","handles","rowOf"], _lfrows);
+  $def("_lfmerge", "mergeMatches", [], _lfmerge);
+  $def("_lftrow", "test_rowOf", ["rowOf"], _lftrow);
+  $def("_lftmerge", "test_mergeMatches", ["mergeMatches"], _lftmerge);
+  $def("_lftdeps", "test_box_cells_do_not_depend_on_remote_search", ["__ojs_runtime"], _lftdeps);
   $def("_lfrecs", "feedRecords", ["feedFirstPage","morePages"], _lfrecs);
   $def("_lffirst", "feedFirstPage", [], _lffirst);
   $def("_lfcur", "feedCursor", ["morePages","feedFirstPage"], _lfcur);
@@ -38044,12 +38339,174 @@ export default function define(runtime, observer) {
   $def("_1315qaf", "test_reflectsTitleUpdate", ["Runtime","modules"], _1315qaf);
   return main;
 }</script>
+<script id="@tomlarkworthy/lopepage-2-config/config.json" 
+  type="text/plain"
+  data-encoding="base64"
+  data-mime="application/json"
+>Cnt9Cgo=</script>
+<script id="@tomlarkworthy/lopepage-2-config/custom.css" type="text/plain" data-mime="text/css" data-encoding="base64">Cgo=</script>
+<script id="@tomlarkworthy/lopepage-2-config" 
+  type="text/plain"
+  data-mime="application/javascript"
+>const _lp2cfg0 = function _lp2ConfigDoc(md){return(
+md`# lopepage-2 config
+
+The header and the CSS of this page. Change them here and press **Apply**. Save the notebook to keep them.`
+)};
+const _lp2cfg1 = function _lp2ConfigEditor(htl,lp2ConfigText,lp2Css,lp2SaveConfig)
+{
+  const area = (value, rows) => Object.assign(htl.html`<textarea spellcheck="false" style="display:block;box-sizing:border-box;width:100%;font:13px var(--monospace, monospace)"></textarea>`, { value, rows });
+  const json = area(lp2ConfigText, 12), css = area(lp2Css, 16);
+  const said = htl.html`<output style="margin-left:8px">`;
+  const apply = async () => {
+    try {
+      await lp2SaveConfig({ config: JSON.parse(json.value), css: css.value });
+    } catch (e) {
+      said.textContent = e.message;
+    }
+  };
+  return htl.html`<div>
+<label>config.json ${json}</label>
+<label style="display:block;margin-top:12px">custom.css ${css}</label>
+<p><button onclick=${apply}>Apply</button>${said}</p>
+</div>`;
+};
+const _lp2cfg2 = function _lp2ConfigReference(md){return(
+md`## config.json
+
+\`\`\`json
+{
+  "labels": { "@me/intro": "Overview" },
+  "start": [{ "label": "My site", "href": "/", "className": "name" }],
+  "end": [{ "label": "Sign in", "href": "/login" }]
+}
+\`\`\`
+
+| key | what it does |
+|---|---|
+| \`labels\` | the text of a module's tab, in place of the module's name after the slash |
+| \`start\` | items after the menu button |
+| \`end\` | items at the right edge, which stay in view when the tabs do not fit |
+
+An item is \`{label, href, className}\`. With no \`href\` it is text. Items are in the first tab bar only. Every key is optional.
+
+## custom.css
+
+These rules come after the ones of [\`lopepage-2\`](https://observablehq.com/@tomlarkworthy/lopepage-2), so a rule with the selector below wins with no \`!important\`.
+
+| selector | what it is |
+|---|---|
+| \`.lp2-stack > .lp2-tabs\` | the bar of one stack; a split layout has several |
+| \`.lp2-tabs .lp2-tab\` | a tab; \`data-module\` holds the module name |
+| \`.lp2-tabs .lp2-tab[aria-current]\` | the tab in front |
+| \`.lp2-tabs .lp2-tab-close\` | the × of a tab |
+| \`.lp2-tabs .lp2-burger\`, \`.lp2-tabs .lp2-add-module\` | the menu button and the + |
+| \`.lp2-tabs .lp2-header-item\` | an item of \`start\` or \`end\` |
+| \`.lp2-tabs .lp2-header-start\`, \`.lp2-tabs .lp2-header-end\` | the boxes that hold the items |
+
+\`\`\`css
+.lp2-stack > .lp2-tabs { min-height: 64px; align-items: center }
+.lp2-tabs .lp2-tab { font: 600 16px Georgia, serif }
+.lp2-tabs .lp2-tab-close, .lp2-tabs .lp2-add-module { display: none }
+\`\`\`
+
+## From code
+
+\`\`\`js
+import {lp2SaveConfig} from "@tomlarkworthy/lopepage-2-config"
+\`\`\`
+
+\`lp2SaveConfig({config, css})\` writes one or both and draws the header again. It throws, and writes nothing, when \`config\` has the wrong shape.
+
+## How it works
+
+\`config.json\` and \`custom.css\` are file attachments of this module, so an export carries them. \`lopepage-2\` imports \`lp2Config\` and \`lp2Css\` and draws nothing before both have a value. A key of the wrong shape is left out, with a warning in the console. In the shared module library both files are listed as state: an update of this module or of \`lopepage-2\` leaves them as they are.`
+)};
+const _lp2cfg3 = function _lp2ConfigText(FileAttachment){return(
+FileAttachment("config.json").text()
+)};
+const _lp2cfg4 = function _lp2Css(FileAttachment){return(
+FileAttachment("custom.css").text()
+)};
+const _lp2cfg5 = function _lp2Config(lp2ConfigText,lp2ConfigProblems)
+{
+  // the page is not drawn before this has a value, and the editor is on the page: a bad file must not stop it
+  let config = {};
+  try {
+    config = JSON.parse(lp2ConfigText);
+  } catch (e) {
+    console.warn('lopepage-2-config: config.json is not JSON', e);
+  }
+  const problems = lp2ConfigProblems(config);
+  if (!problems.length)
+    return config;
+  console.warn('lopepage-2-config: left out of config.json:', problems.join('; '));
+  return Object.fromEntries(Object.entries(config ?? {}).filter(([key, value]) => !lp2ConfigProblems({ [key]: value }).length));
+};
+const _lp2cfg9 = function _lp2ConfigProblems(){return(
+config => {
+  const isObject = x => x !== null && typeof x === 'object' && !Array.isArray(x);
+  if (!isObject(config))
+    return ['config.json must be an object'];
+  const { labels = {}, start = [], end = [] } = config;
+  const problems = isObject(labels) ? [] : ['labels must be an object'];
+  for (const [key, items] of Object.entries({ start, end }))
+    if (!Array.isArray(items) || !items.every(isObject))
+      problems.push(key + ' must be a list of {label, href, className}');
+  return problems;
+}
+)};
+const _lp2cfg6 = function _lp2ConfigModule(thisModule){return(
+thisModule()
+)};
+const _lp2cfg7 = (G, _) => G.input(_);
+const _lp2cfg8 = function _lp2SaveConfig(lp2ConfigProblems,setFileAttachment,lp2ConfigModule){return(
+async ({ config, css }) => {
+  const problems = config === undefined ? [] : lp2ConfigProblems(config);
+  if (problems.length)
+    throw new Error(problems.join('; '));
+  const write = (text, name, type) => setFileAttachment(new File([text], name, { type }), lp2ConfigModule);
+  if (config !== undefined)
+    await write(JSON.stringify(config, null, 2), 'config.json', 'application/json');
+  if (css !== undefined)
+    await write(css, 'custom.css', 'text/css');
+}
+)};
+
+export default function define(runtime, observer) {
+  const main = runtime.module();
+  const $def = (pid, name, deps, fn) => {
+    main.variable(observer(name)).define(name, deps, fn).pid = pid;
+  };
+  const fileAttachments = new Map(["config.json","custom.css"].map((name) => {
+    const module_name = "@tomlarkworthy/lopepage-2-config";
+    const {status, mime, bytes} = window.lopecode.contentSync(module_name + "/" + encodeURIComponent(name));
+    const blob_url = URL.createObjectURL(new Blob([bytes], { type: mime}));
+    return [name, {url: blob_url, mimeType: mime}]
+  }));
+  main.builtin("FileAttachment", runtime.fileAttachments(name => fileAttachments.get(name)));
+
+  main.define("module @tomlarkworthy/fileattachments", async () => runtime.module((await import("/@tomlarkworthy/fileattachments.js?v=4")).default));  
+  main.define("module @tomlarkworthy/runtime-sdk", async () => runtime.module((await import("/@tomlarkworthy/runtime-sdk.js?v=4")).default));  
+  $def("_lp2cfg0", "lp2ConfigDoc", ["md"], _lp2cfg0);  
+  $def("_lp2cfg1", "lp2ConfigEditor", ["htl","lp2ConfigText","lp2Css","lp2SaveConfig"], _lp2cfg1);  
+  $def("_lp2cfg2", "lp2ConfigReference", ["md"], _lp2cfg2);  
+  $def("_lp2cfg3", "lp2ConfigText", ["FileAttachment"], _lp2cfg3);  
+  $def("_lp2cfg4", "lp2Css", ["FileAttachment"], _lp2cfg4);  
+  $def("_lp2cfg5", "lp2Config", ["lp2ConfigText","lp2ConfigProblems"], _lp2cfg5);  
+  $def("_lp2cfg9", "lp2ConfigProblems", [], _lp2cfg9);  
+  $def("_lp2cfg6", "viewof lp2ConfigModule", ["thisModule"], _lp2cfg6);  
+  $def("_lp2cfg7", "lp2ConfigModule", ["Generators","viewof lp2ConfigModule"], _lp2cfg7);  
+  $def("_lp2cfg8", "lp2SaveConfig", ["lp2ConfigProblems","setFileAttachment","lp2ConfigModule"], _lp2cfg8);  
+  main.define("setFileAttachment", ["module @tomlarkworthy/fileattachments", "@variable"], (_, v) => v.import("setFileAttachment", _));  
+  main.define("thisModule", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("thisModule", _));
+  return main;
+}</script>
 
 <script id="@tomlarkworthy/lopepage-2" 
   type="text/plain"
   data-mime="application/javascript"
->
-const _1pg70e1 = function _lp2_doc_overview(md){return(
+>const _1pg70e1 = function _lp2_doc_overview(md){return(
 md`# Lopepage-2: Multi-notebook layout
 
 A layout engine for lopecode notebooks. It tiles modules into resizable splits and tabbed stacks, serialises the layout to the URL hash, and preserves scroll position across layout changes. It owns its DOM directly.
@@ -38060,7 +38517,7 @@ It rests on three mechanisms, each described in its own section:
 2. **Persistent-id scroll anchoring** — when a pane's content resizes after load, the cell at the viewport top is held in place by its \`pid\`.
 3. **A layout tree** reconciled to DOM and round-tripped through the \`#view=\` DSL under loop-protected hash ownership.
 
-Dependencies: [\`runtime-sdk\`](https://observablehq.com/@tomlarkworthy/runtime-sdk) (\`persistentId\`, \`runtime\`), [\`visualizer\`](https://observablehq.com/@tomlarkworthy/visualizer) (cell rendering), [\`modules\`](https://observablehq.com/@tomlarkworthy/modules) (\`currentModules\` — incremental module discovery), [\`themes\`](https://observablehq.com/@tomlarkworthy/themes) (\`apply_theme\`). lopepage-2 only lays out modules. Cell editing, edit history, ⌘K and pairing come from a host module the page boots beside it, such as \`@tomlarkworthy/lopecode-host\`; a page with no host has no editor.`
+Dependencies: [\`runtime-sdk\`](https://observablehq.com/@tomlarkworthy/runtime-sdk) (\`persistentId\`, \`runtime\`), [\`visualizer\`](https://observablehq.com/@tomlarkworthy/visualizer) (cell rendering), [\`modules\`](https://observablehq.com/@tomlarkworthy/modules) (\`currentModules\` — incremental module discovery), [\`themes\`](https://observablehq.com/@tomlarkworthy/themes) (\`apply_theme\`), [\`lopepage-2-config\`](#open=@tomlarkworthy/lopepage-2-config) (tab labels, header items, CSS). Four orthogonal feature modules are composed by import and kept reachable from \`lp2_background_jobs\`: [\`command-palette\`](https://observablehq.com/@tomlarkworthy/command-palette) (⌘K), [\`claude-code-pairing\`](https://observablehq.com/@tomlarkworthy/claude-code-pairing) (\`cc_chat\`), [\`local-change-history\`](https://observablehq.com/@tomlarkworthy/local-change-history) (edit recording/replay), and [\`editor-5\`](https://observablehq.com/@tomlarkworthy/editor-5) (\`auto_attach\` — inline cell editing).`
 )};
 const _1ov8ye5 = function _lp2_doc_model(md){return(
 md`### Layout model and DSL
@@ -38622,8 +39079,9 @@ const _1826qax = function _lp2_dragOut(exportModuleJS)
   };
   return dragOut;
 };
-const _1194mfy = function _lp2_view(lp2_host,lp2Model,lp2_installAnchor,lp2_anchor,$0,Event,lp2_getPane,lp2_dragOut,lp2_ops,linkTo,lp2_paneRegistry,lp2_renderNode,lp2_burger,lp2_add_module)
+const _1194mfy = function _lp2_view(lp2_host,lp2Model,lp2_installAnchor,lp2_anchor,$0,Event,lp2_getPane,lp2_dragOut,lp2_ops,linkTo,lp2_paneRegistry,lp2_renderNode,lp2_burger,lp2_add_module,lp2_header,lp2_styles)
 {
+  lp2_styles; // the header's stylesheet is in the document before the first render
   const host = lp2_host;
   lp2Model;
   lp2_installAnchor;
@@ -38655,8 +39113,8 @@ const _1194mfy = function _lp2_view(lp2_host,lp2Model,lp2_installAnchor,lp2_anch
     lp2_add_module.close();
     const firstTabs = host.querySelector('.lp2-tabs');
     if (firstTabs) {
-      firstTabs.prepend(lp2_burger.button);
-      firstTabs.appendChild(lp2_add_module.button);
+      firstTabs.prepend(lp2_burger.button, lp2_header.start);
+      firstTabs.append(lp2_add_module.button, lp2_header.end);
     }
     for (const [name, anc] of saved) {
       const entry = lp2_paneRegistry.get(name);
@@ -38904,13 +39362,13 @@ const _1rf2mk0 = function _lp2_syncToUrl(lp2Model,lp2_serializeDSL,lp2_parseDSL,
 const _6e8yep = function _lp2_doc_mount(md){return(
 md`### Page mount, theme, and orthogonal features
 
-\`lp2_page\` builds the fullscreen \`#lopepage-2\` container and adopts the [\`themes\`](https://observablehq.com/@tomlarkworthy/themes) stylesheets via \`apply_theme\`.
+\`lp2_page\` builds the fullscreen \`#lopepage-2\` container, adopts the [\`themes\`](https://observablehq.com/@tomlarkworthy/themes) stylesheets via \`apply_theme\`, and appends the [\`command-palette\`](https://observablehq.com/@tomlarkworthy/command-palette) chrome (\`commandPaletteStyles\` + the hidden \`commandPaletteOverlay\`) so ⌘K has a node to reveal.
 
-\`lp2_background_jobs\` holds references to the layout's own main-loop cells (module watcher, menu, import wizards, add module) so the runtime instantiates them while lopepage-2 is the page. Features are not named here: a host module booted beside lopepage-2 runs them and adds its ☰ items through the \`"lp2-menu"\` plugin set.
+\`lp2_background_jobs\` holds references to the main-loop cells of orthogonal feature modules so the runtime instantiates them while lopepage-2 is the page: \`commandPaletteKeybinding\` (installs the ⌘K listener), \`cc_chat\` (opens the [\`claude-code-pairing\`](https://observablehq.com/@tomlarkworthy/claude-code-pairing) connection), \`change_listener\`/\`commit_history\`/\`replay_git\` (the [\`local-change-history\`](https://observablehq.com/@tomlarkworthy/local-change-history) edit recorder/replayer), and \`auto_attach\` (the [\`editor-5\`](https://observablehq.com/@tomlarkworthy/editor-5) editor that attaches CodeMirror to rendered cells for inline editing). These modules are composed by import, not added to \`mains\`.
 
 \`lp2_append_to_body\` is the keystone cell: reachable only when lopepage-2 is booted as a main, it appends the page to \`document.body\`, references \`lp2_background_jobs\`, and sets \`window.__lp2_owns_hash\`. With \`bootconf.headless\` set, the runtime observes this cell as the page's single output.`
 )};
-const _1y1ubko = function _lp2_page(apply_theme,lp2_host)
+const _1y1ubko = function _lp2_page(apply_theme,lp2_host,commandPaletteStyles,commandPaletteOverlay)
 {
   apply_theme;
   // adopt theme stylesheets into the document
@@ -38929,22 +39387,32 @@ const _1y1ubko = function _lp2_page(apply_theme,lp2_host)
     'html,body{margin:0;padding:0;max-width:100vw;}',
     '#lopepage-2 .lope-viz .observablehq{position:relative;min-height:17px;}',
     '#lopepage-2 .lope-viz .observablehq:not(.observablehq--running):not(.lope-viz-nk):empty::after{content:\'<detached>\';font-style:oblique;opacity:.5;}',
-    '#lopepage-2 .lp2-tabs button:hover{background:rgba(0,0,0,.06);}',
     '#lopepage-2 .lp2-splitter:hover{background:#bbb;}'
   ].join('\n');
   root.appendChild(style);
   root.appendChild(lp2_host);
+  // command-palette chrome: a <style> and a fixed overlay, hidden until ⌘K
+  root.appendChild(commandPaletteStyles);
+  root.appendChild(commandPaletteOverlay);
   return root;
 };
-const _12gz9ep = function _lp2_background_jobs(lp2_watchModules,lp2_menu_sync,lp2_menu_defaults,lp2_import_sync,lp2_import_drop,lp2_add_module_sync) {
-  // hold references so the layout's own main-loop cells instantiate; features come from a booted host module
+const _12gz9ep = function _lp2_background_jobs(commandPaletteKeybinding,cc_chat,change_listener,commit_history,replay_git,auto_attach,lp2_watchModules,lp2_menu_sync,lp2_menu_defaults,lp2_menu_clear_history,lp2_import_sync,lp2_import_drop,lp2_reading_mode,lp2_add_module_sync) {
+  // hold references so these orthogonal features' main-loop cells instantiate
+  commandPaletteKeybinding; // installs the ⌘K keydown listener
+  cc_chat; // instantiates the pairing connection
+  change_listener; // records cell edits into local-change-history
+  commit_history; // commits runtime edit history
+  replay_git; // replays git commits on load
+  auto_attach; // attaches editor-5 CodeMirror editors to rendered cells
   lp2_watchModules; // keeps the layout-relevant module watcher running
   lp2_menu_sync; // keeps the burger menu populated from the plugin registry
   lp2_menu_defaults; // registers the built-in menu items (download, fork)
+  lp2_menu_clear_history; // registers the per-notebook history wipe menu item
   lp2_import_sync; // keeps the import dialog's probe set current from the plugin registry
   lp2_import_drop; // captures OS file drops for the import wizards
+  lp2_reading_mode; // hides inspector chrome while edit mode is off
   lp2_add_module_sync; // keeps the + wizard's module list current from discovery
-  return 'background jobs: module-watcher, burger-menu, import-wizards, add-module';
+  return 'background jobs: command-palette, claude-code-pairing, local-change-history, editor-5, module-watcher, burger-menu, import-wizards, reading-mode, add-module';
 };
 const _1yumqn = function _lp2_append_to_body(lp2_view,lp2_syncFromUrl,lp2_syncToUrl,lp2_page)
 {
@@ -38954,7 +39422,7 @@ const _1yumqn = function _lp2_append_to_body(lp2_view,lp2_syncFromUrl,lp2_syncTo
   // keep hash -> model live
   lp2_syncToUrl;
   // keep model -> hash live (dormant until armed below)
-  // background jobs (module watcher, menu, import wizards, add module) run under their own observer;
+  // background jobs (⌘K palette, pairing, history) run under their own observer;
   // not a dep so their failure (e.g. no IndexedDB in a blob: fork tab) cannot block mount
   window.__lp2_owns_hash = true;
   // arm hash ownership; only reachable when lopepage-2 is the page
@@ -38966,21 +39434,17 @@ const _1yumqn = function _lp2_append_to_body(lp2_view,lp2_syncFromUrl,lp2_syncTo
 const _z83rug = function _29(currentModules){return(
 currentModules
 )};
-const _pve6pg = function _lp2_renderTab(navigate,location){return(
+const _pve6pg = function _lp2_renderTab(navigate,location,lp2_header){return(
 (node, i, ctx) => {
     const leaf = node.tabs[i];
     const active = node.active || 0;
     const tab = document.createElement('button');
-    tab.textContent = leaf.module.split('/').pop();
+    tab.textContent = lp2_header.label(leaf.module);
     tab.title = leaf.module + '  (drag to a pane edge to dock, or out to save as .js)';
-    Object.assign(tab.style, {
-      border: 'none',
-      padding: '4px 8px',
-      cursor: 'grab',
-      fontSize: '11px',
-      background: i === active ? 'var(--theme-background-a)' : 'transparent',
-      color: i === active ? 'var(--theme-foreground)' : 'var(--theme-foreground-faint)'
-    });
+    tab.className = 'lp2-tab';
+    tab.dataset.module = leaf.module;
+    if (i === active)
+      tab.setAttribute('aria-current', 'true');
     tab.onclick = () => {
       node.active = i;
       ctx.commit(ctx.getRoot());
@@ -39014,14 +39478,7 @@ const _pve6pg = function _lp2_renderTab(navigate,location){return(
     const close = document.createElement('span');
     close.textContent = '\xD7';
     close.title = 'Close';
-    Object.assign(close.style, {
-      marginLeft: '6px',
-      opacity: '.45',
-      fontWeight: '700',
-      cursor: 'pointer'
-    });
-    close.onmouseenter = () => close.style.opacity = '1';
-    close.onmouseleave = () => close.style.opacity = '.45';
+    close.className = 'lp2-tab-close';
     // don't let a grab on × start a tab drag or activate the tab
     close.addEventListener('mousedown', ev => ev.stopPropagation());
     close.addEventListener('click', ev => {
@@ -39233,14 +39690,6 @@ const _nj1uts = function _lp2_renderStack(lp2_renderTab,lp2_dropZone){return(
   });
   const tabsEl = document.createElement('div');
   tabsEl.className = 'lp2-tabs';
-  Object.assign(tabsEl.style, {
-    display: 'flex',
-    gap: '2px',
-    flex: '0 0 auto',
-    background: 'var(--theme-background-b)',
-    borderBottom: '1px solid var(--theme-foreground-fainter)',
-    overflow: 'hidden'
-  });
   const body = document.createElement('div');
   Object.assign(body.style, {
     flex: '1 1 auto',
@@ -39398,6 +39847,62 @@ const _322aeb = function _lp2_scrollToCell(lp2_anchor){return(
     window.setTimeout(attempt, 0);
   }
 )};
+const _lp2hdr0 = function _lp2_doc_header(md){return(
+md`### Header: labels, items and CSS
+
+The text of the tabs, the extra header items and the CSS of a page are in [\`lopepage-2-config\`](#open=@tomlarkworthy/lopepage-2-config), a module of its own, so a page changes its look without a change here. \`lp2_header\` and \`lp2_styles\` read it, and \`lp2_view\` depends on both: the first draw already has them.`
+)};
+const _lp2hdr1 = function _lp2_styles(lp2Css,invalidation)
+{
+  // The defaults go first in <head>, so a rule of equal specificity in lp2Css or in a notebook wins.
+  // Two classes each: enough to beat a theme's or a notebook's bare `button` rule.
+  const style = document.createElement('style');
+  style.id = 'lp2-styles';
+  style.textContent = `.lp2-stack>.lp2-tabs{display:flex;gap:2px;flex:0 0 auto;background:var(--theme-background-b);border-bottom:1px solid var(--theme-foreground-fainter);overflow:hidden}
+.lp2-tabs .lp2-tab{border:none;padding:4px 8px;cursor:grab;font-size:11px;background:transparent;color:var(--theme-foreground-faint)}
+.lp2-tabs .lp2-tab[aria-current]{background:var(--theme-background-a);color:var(--theme-foreground)}
+.lp2-tabs .lp2-tab-close{margin-left:6px;opacity:.45;font-weight:700;cursor:pointer}
+.lp2-tabs .lp2-tab-close:hover{opacity:1}
+.lp2-tabs .lp2-burger{border:none;background:transparent;padding:4px 8px;cursor:pointer;color:var(--theme-foreground);display:inline-flex;align-items:center}
+.lp2-tabs .lp2-add-module{border:none;background:transparent;padding:4px 10px;cursor:pointer;color:var(--theme-foreground);font:15px var(--sans-serif, sans-serif);line-height:1}
+.lp2-tabs :is(.lp2-header-start,.lp2-header-end){display:flex;flex:none;align-items:center;gap:inherit}
+.lp2-tabs :is(.lp2-header-start,.lp2-header-end):empty{display:none}
+.lp2-tabs .lp2-header-end{margin-left:auto;position:sticky;right:0;background:inherit}
+.lp2-tabs .lp2-header-item{padding:4px 8px;font:12px var(--sans-serif, sans-serif);color:var(--theme-foreground);text-decoration:none}`;
+  const custom = document.createElement('style');
+  custom.id = 'lp2-custom-css';
+  custom.textContent = lp2Css;
+  document.head.prepend(style);
+  document.head.append(custom);
+  invalidation.then(() => {
+    style.remove();
+    custom.remove();
+  });
+  return custom;
+};
+const _lp2hdr2 = function _lp2_header(lp2Config)
+{
+  // lp2_view docks both boxes in the first tab bar at each render
+  const { labels = {}, start = [], end = [] } = lp2Config;
+  const box = (side, items) => {
+    const el = document.createElement('span');
+    el.className = 'lp2-header-' + side;
+    el.append(...items.map(({ label, href, className }) => {
+      const item = document.createElement(href ? 'a' : 'span');
+      item.className = 'lp2-header-item' + (className ? ' ' + className : '');
+      item.textContent = label;
+      if (href)
+        item.href = href;
+      return item;
+    }));
+    return el;
+  };
+  return {
+    start: box('start', start),
+    end: box('end', end),
+    label: module => labels[module] ?? module.split('/').pop()
+  };
+};
 const _13649ph = function _lp2_doc_menu(md){return(
 md`### Burger menu (plugin registry)
 
@@ -39405,9 +39910,9 @@ A hamburger button docked at the left of the top-left tab bar opens a menu of pl
 
 Plugins (this module's defaults, or any other notebook) register through \`lp2_registerMenuItem(item)\` — an id-keyed wrapper over \`plugins.add("lp2-menu", item)\` that replaces by \`id\` and returns a disposer (call it from \`invalidation\` so a re-run replaces rather than duplicates). Any notebook can equally \`plugins.add("lp2-menu", item)\` directly without importing lopepage-2. Only \`lp2_menu_sync\` consumes \`lp2MenuItems\`, so adding an item repopulates the popover in place — the layout, panes, and scroll state are untouched.
 
-The button and popover are built once by \`lp2_burger\` (immortal, like panes) and reparented into the current top-left tab bar on each layout render. \`lp2_menu_defaults\` registers the built-ins: **Download** and **Fork** via [\`exporter-3\`](https://observablehq.com/@tomlarkworthy/exporter-3)'s \`downloadAnchor\`/\`forkAnchor\`, which serialise every booted main.
+The button and popover are built once by \`lp2_burger\` (immortal, like panes) and reparented into the current top-left tab bar on each layout render. \`lp2_menu_defaults\` registers the built-ins: **Download** and **Fork** via [\`exporter-3\`](https://observablehq.com/@tomlarkworthy/exporter-3)'s \`downloadAnchor\`/\`forkAnchor\`, which serialise every booted main. \`lp2_menu_clear_history\` registers **Clear local history…**: it deletes only the current file's branch in the shared [\`local-change-history\`](https://observablehq.com/@tomlarkworthy/local-change-history) repo (other notebooks' branches are untouched) and reloads, so the notebook reboots from the file on disk.
 
-Other items come from whatever registers into \`"lp2-menu"\`: a host module adds **Edit mode** and **Clear local history…**, for example.`
+**Edit mode** is the third built-in, a full-HTML item (the \`element\` contract) wired to [\`editor-5\`](https://observablehq.com/@tomlarkworthy/editor-5)'s \`viewof attachContextManu\`. Off is the reading view: editor-5 detaches every inline editor, and \`lp2_reading_mode\` puts \`lp2-reading\` on \`<html>\`, which hides the [\`visualizer\`](https://observablehq.com/@tomlarkworthy/visualizer)'s inspector chrome — value dumps (\`.observablehq--inspect\`), import headers, and empty (detached) slots — leaving the cells' own DOM. The slots stay in the document with their \`cell=\` attribute, so annotations, deep links and UI tests still resolve; cells in error stay visible.`
 )};
 const _1uvdt3f = function _lp2MenuItems(plugins){return(
 plugins.get('lp2-menu')
@@ -39443,15 +39948,6 @@ const _bt1fe2 = function _lp2_burger(invalidation)
   button.setAttribute('aria-haspopup', 'true');
   button.setAttribute('aria-expanded', 'false');
   button.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 4h12M2 8h12M2 12h12"/></svg>';
-  Object.assign(button.style, {
-    border: 'none',
-    background: 'transparent',
-    padding: '4px 8px',
-    cursor: 'pointer',
-    color: 'var(--theme-foreground)',
-    display: 'inline-flex',
-    alignItems: 'center'
-  });
   const popover = document.createElement('div');
   popover.className = 'lp2-menu';
   Object.assign(popover.style, {
@@ -39610,8 +40106,10 @@ const _1gv42y9 = function _lp2_menu_sync(lp2_burger,Element,lp2MenuItems)
   }
   return `menu: ${ count } item${ count === 1 ? '' : 's' }`;
 };
-const _1vx778a = function _lp2_menu_defaults(lp2_registerMenuItem,disk_svg,downloadAnchor,forkAnchor,invalidation)
+const _1vx778a = function _lp2_menu_defaults($0,lp2_registerMenuItem,disk_svg,downloadAnchor,forkAnchor,Event,invalidation)
 {
+  const $attachToggle = $0;
+  // viewof attachContextManu (editor-5): drives inline-editor attach/detach
   // built-in items, registered through the same plugin path any other notebook uses;
   // the anchors carry exporter-3's export behaviour, so acting = clicking a fresh one
   const disposers = [
@@ -39630,8 +40128,81 @@ const _1vx778a = function _lp2_menu_defaults(lp2_registerMenuItem,disk_svg,downl
       action: () => forkAnchor({}, 'fork').click()
     })
   ];
-  invalidation.then(() => disposers.forEach(d => d()));
-  return 'menu defaults: download, fork';
+  // Edit-mode toggle: a full-HTML menu item (the `element` contract). It drives
+  // editor-5's `attachContextManu` view directly — off detaches all inline editors
+  // for a clean reading view. The node is immortal and owns its own state, so
+  // toggling never re-registers and the menu never rebuilds/reorders.
+  const row = document.createElement('label');
+  row.className = 'lp2-menu-item';
+  Object.assign(row.style, {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    width: '100%',
+    padding: '6px 10px',
+    borderRadius: '3px',
+    cursor: 'pointer',
+    font: 'inherit'
+  });
+  row.addEventListener('mouseenter', () => row.style.background = 'rgba(128,128,128,.15)');
+  row.addEventListener('mouseleave', () => row.style.background = 'transparent');
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = !!$attachToggle.value;
+  Object.assign(box.style, {
+    flex: '0 0 16px',
+    margin: '0',
+    cursor: 'pointer'
+  });
+  const lbl = document.createElement('span');
+  lbl.textContent = 'Edit mode';
+  lbl.style.flex = '1 1 auto';
+  row.append(box, lbl);
+  const set = on => {
+    if (!!$attachToggle.value === on)
+      return;
+    $attachToggle.value = on;
+    $attachToggle.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  box.addEventListener('change', () => set(box.checked));
+  const onExt = () => {
+    box.checked = !!$attachToggle.value;
+  };
+  // reflect external changes in place
+  $attachToggle.addEventListener('input', onExt);
+  disposers.push(lp2_registerMenuItem({
+    id: 'edit-mode',
+    order: 15,
+    element: row
+  }));
+  invalidation.then(() => {
+    $attachToggle.removeEventListener('input', onExt);
+    disposers.forEach(d => d());
+  });
+  return 'menu defaults: download, edit-mode, fork';
+};
+const _1mz2n05 = function _lp2_menu_clear_history(lp2_registerMenuItem,lch_git,lch_fs,lch_config,invalidation)
+{
+  // wipes only THIS file's branch in the shared change-history repo (other
+  // notebooks' branches are untouched), then reboots from the file on disk
+  const dispose = lp2_registerMenuItem({
+    id: 'clear-history',
+    order: 90,
+    label: 'Clear local history…',
+    svg: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 4h10M6.5 4V2.5h3V4M4.5 4l.7 9a1.5 1.5 0 0 0 1.4 1.5h2.8a1.5 1.5 0 0 0 1.4-1.5l.7-9M6.7 7v4.5M9.3 7v4.5"/></svg>',
+    action: async () => {
+      if (!window.confirm('Clear this notebook\'s local change history and reload from disk? Unsaved edits are lost.'))
+        return;
+      try {
+        await lch_git.deleteBranch({ fs: lch_fs, dir: lch_config.repo, ref: lch_config.branch });
+      } catch (err) {
+        console.warn('clear history: branch delete failed (may not exist)', err);
+      }
+      window.location.reload();
+    }
+  });
+  invalidation.then(dispose);
+  return 'menu: clear-history';
 };
 const _1add0doc = function _lp2_doc_add_module(md){return(
 md`### Add module
@@ -39661,15 +40232,6 @@ const _rrog68 = function _lp2_add_module(lp2_fileModules,createModule,runtime,re
   button.setAttribute('aria-haspopup', 'true');
   button.setAttribute('aria-expanded', 'false');
   button.textContent = '+';
-  Object.assign(button.style, {
-    border: 'none',
-    background: 'transparent',
-    padding: '4px 10px',
-    cursor: 'pointer',
-    color: 'var(--theme-foreground)',
-    font: '15px var(--sans-serif, sans-serif)',
-    lineHeight: '1'
-  });
   const popover = document.createElement('div');
   popover.className = 'lp2-menu';
   Object.assign(popover.style, {
@@ -40144,6 +40706,24 @@ const _1c4imop = function _lp2_import_drop(lp2_page,lp2_import_host,invalidation
   });
   return 'import drop capture installed';
 };
+const _fobdz7 = function _lp2_reading_mode(attachContextManu) {
+  // Edit mode off = reading view. Hide the inspector chrome — value dumps, import
+  // headers, detached/empty placeholders — but leave every cell slot in the DOM so
+  // `cell=` addressing, annotations and automation still resolve. Errors stay visible.
+  const ID = 'lp2-reading-mode-style';
+  if (!document.getElementById(ID)) {
+    const style = document.createElement('style');
+    style.id = ID;
+    style.textContent = [
+      '.lp2-reading .lope-viz .observablehq:not(.observablehq--error):has(> .observablehq--inspect){display:none;}',
+      '.lp2-reading .lope-viz .observablehq.lope-viz-import{display:none;}',
+      '.lp2-reading .lope-viz .observablehq:empty{display:none;}'
+    ].join('\n');
+    document.head.appendChild(style);
+  }
+  document.documentElement.classList.toggle('lp2-reading', !attachContextManu);
+  return `reading mode: ${!attachContextManu}`;
+};
 
 export default function define(runtime, observer) {
   const main = runtime.module();
@@ -40152,11 +40732,16 @@ export default function define(runtime, observer) {
   };
 
   main.define("module @tomlarkworthy/plugin-registry", async () => runtime.module((await import("/@tomlarkworthy/plugin-registry.js?v=4")).default));  
+  main.define("module @tomlarkworthy/lopepage-2-config", async () => runtime.module((await import("/@tomlarkworthy/lopepage-2-config.js?v=4")).default));  
   main.define("module @tomlarkworthy/runtime-sdk", async () => runtime.module((await import("/@tomlarkworthy/runtime-sdk.js?v=4")).default));  
   main.define("module @tomlarkworthy/visualizer", async () => runtime.module((await import("/@tomlarkworthy/visualizer.js?v=4")).default));  
   main.define("module @tomlarkworthy/modules", async () => runtime.module((await import("/@tomlarkworthy/modules.js?v=4")).default));  
+  main.define("module @tomlarkworthy/claude-code-pairing", async () => runtime.module((await import("/@tomlarkworthy/claude-code-pairing.js?v=4")).default));  
+  main.define("module @tomlarkworthy/command-palette", async () => runtime.module((await import("/@tomlarkworthy/command-palette.js?v=4")).default));  
   main.define("module @tomlarkworthy/themes", async () => runtime.module((await import("/@tomlarkworthy/themes.js?v=4")).default));  
+  main.define("module @tomlarkworthy/local-change-history", async () => runtime.module((await import("/@tomlarkworthy/local-change-history.js?v=4")).default));  
   main.define("module @tomlarkworthy/lopepage-urls", async () => runtime.module((await import("/@tomlarkworthy/lopepage-urls.js?v=4")).default));  
+  main.define("module @tomlarkworthy/editor-5", async () => runtime.module((await import("/@tomlarkworthy/editor-5.js?v=4")).default));  
   main.define("module @tomlarkworthy/exporter-3", async () => runtime.module((await import("/@tomlarkworthy/exporter-3.js?v=4")).default));  
   $def("_1pg70e1", "lp2_doc_overview", ["md"], _1pg70e1);  
   $def("_1ov8ye5", "lp2_doc_model", ["md"], _1ov8ye5);  
@@ -40178,7 +40763,7 @@ export default function define(runtime, observer) {
   $def("_inou6n", "lp2_renderNode", ["lp2_renderStack","lp2_renderSplit"], _inou6n);  
   $def("_1r0c4er", "lp2_ops", [], _1r0c4er);  
   $def("_1826qax", "lp2_dragOut", ["exportModuleJS"], _1826qax);  
-  $def("_1194mfy", "lp2_view", ["lp2_host","lp2Model","lp2_installAnchor","lp2_anchor","viewof lp2Model","Event","lp2_getPane","lp2_dragOut","lp2_ops","linkTo","lp2_paneRegistry","lp2_renderNode","lp2_burger","lp2_add_module"], _1194mfy);  
+  $def("_1194mfy", "lp2_view", ["lp2_host","lp2Model","lp2_installAnchor","lp2_anchor","viewof lp2Model","Event","lp2_getPane","lp2_dragOut","lp2_ops","linkTo","lp2_paneRegistry","lp2_renderNode","lp2_burger","lp2_add_module","lp2_header","lp2_styles"], _1194mfy);  
   $def("_1bytrbx", "lp2_probe", ["lp2_view","lp2_paneRegistry"], _1bytrbx);  
   $def("_orvfgz", "lp2_doc_hash", ["md"], _orvfgz);  
   $def("_y2r8d1", "lp2_hash", ["Generators","location"], _y2r8d1);  
@@ -40186,11 +40771,11 @@ export default function define(runtime, observer) {
   $def("_1vcr15c", "lp2_syncFromUrl", ["viewof lp2Model","lp2_hash","lp2_parseDSL","lp2_ops","lp2_serializeDSL","Event"], _1vcr15c);  
   $def("_1rf2mk0", "lp2_syncToUrl", ["lp2Model","lp2_serializeDSL","lp2_parseDSL","location","lp2_setHash"], _1rf2mk0);  
   $def("_6e8yep", "lp2_doc_mount", ["md"], _6e8yep);  
-  $def("_1y1ubko", "lp2_page", ["apply_theme","lp2_host"], _1y1ubko);  
-  $def("_12gz9ep", "lp2_background_jobs", ["lp2_watchModules","lp2_menu_sync","lp2_menu_defaults","lp2_import_sync","lp2_import_drop","lp2_add_module_sync"], _12gz9ep);  
+  $def("_1y1ubko", "lp2_page", ["apply_theme","lp2_host","commandPaletteStyles","commandPaletteOverlay"], _1y1ubko);  
+  $def("_12gz9ep", "lp2_background_jobs", ["commandPaletteKeybinding","cc_chat","change_listener","commit_history","replay_git","auto_attach","lp2_watchModules","lp2_menu_sync","lp2_menu_defaults","lp2_menu_clear_history","lp2_import_sync","lp2_import_drop","lp2_reading_mode","lp2_add_module_sync"], _12gz9ep);  
   $def("_1yumqn", "lp2_append_to_body", ["lp2_view","lp2_syncFromUrl","lp2_syncToUrl","lp2_page"], _1yumqn);  
   $def("_z83rug", null, ["currentModules"], _z83rug);  
-  $def("_pve6pg", "lp2_renderTab", ["navigate","location"], _pve6pg);  
+  $def("_pve6pg", "lp2_renderTab", ["navigate","location","lp2_header"], _pve6pg);  
   $def("_1tobmp", "lp2_dropZone", [], _1tobmp);  
   $def("_b408jx", "lp2_splitter", [], _b408jx);  
   $def("_nj1uts", "lp2_renderStack", ["lp2_renderTab","lp2_dropZone"], _nj1uts);  
@@ -40199,16 +40784,22 @@ export default function define(runtime, observer) {
   $def("_1hxhexc", "lp2_watchedModules", ["Generators","viewof lp2_watchedModules"], _1hxhexc);  
   $def("_16ptruj", "lp2_watchModules", ["lp2Model","currentModules","viewof lp2_watchedModules","Event"], _16ptruj);  
   $def("_322aeb", "lp2_scrollToCell", ["lp2_anchor"], _322aeb);  
+  $def("_lp2hdr0", "lp2_doc_header", ["md"], _lp2hdr0);  
+  $def("_lp2hdr1", "lp2_styles", ["lp2Css","invalidation"], _lp2hdr1);  
+  $def("_lp2hdr2", "lp2_header", ["lp2Config"], _lp2hdr2);  
   $def("_13649ph", "lp2_doc_menu", ["md"], _13649ph);  
   $def("_1uvdt3f", "lp2MenuItems", ["plugins"], _1uvdt3f);  
   $def("_qcv0dp", "lp2_registerMenuItem", ["plugins"], _qcv0dp);  
   $def("_bt1fe2", "lp2_burger", ["invalidation"], _bt1fe2);  
   $def("_1gv42y9", "lp2_menu_sync", ["lp2_burger","Element","lp2MenuItems"], _1gv42y9);  
-  $def("_1vx778a", "lp2_menu_defaults", ["lp2_registerMenuItem","disk_svg","downloadAnchor","forkAnchor","invalidation"], _1vx778a);  
+  $def("_1vx778a", "lp2_menu_defaults", ["viewof attachContextManu","lp2_registerMenuItem","disk_svg","downloadAnchor","forkAnchor","Event","invalidation"], _1vx778a);  
+  $def("_1mz2n05", "lp2_menu_clear_history", ["lp2_registerMenuItem","lch_git","lch_fs","lch_config","invalidation"], _1mz2n05);  
   $def("_1add0doc", null, ["md"], _1add0doc);  
   $def("_rrog68", "lp2_add_module", ["lp2_fileModules","createModule","runtime","realize","navigate","linkTo","location","invalidation"], _rrog68);  
   $def("_1add0syn", "lp2_add_module_sync", ["lp2_add_module","currentModules"], _1add0syn);  
   main.define("plugins", ["module @tomlarkworthy/plugin-registry", "@variable"], (_, v) => v.import("plugins", _));  
+  main.define("lp2Config", ["module @tomlarkworthy/lopepage-2-config", "@variable"], (_, v) => v.import("lp2Config", _));  
+  main.define("lp2Css", ["module @tomlarkworthy/lopepage-2-config", "@variable"], (_, v) => v.import("lp2Css", _));  
   main.define("runtime", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("runtime", _));  
   main.define("importShim", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("importShim", _));  
   main.define("main", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("main", _));  
@@ -40217,10 +40808,23 @@ export default function define(runtime, observer) {
   main.define("realize", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("realize", _));  
   main.define("visualizer", ["module @tomlarkworthy/visualizer", "@variable"], (_, v) => v.import("visualizer", _));  
   main.define("currentModules", ["module @tomlarkworthy/modules", "@variable"], (_, v) => v.import("currentModules", _));  
+  main.define("cc_chat", ["module @tomlarkworthy/claude-code-pairing", "@variable"], (_, v) => v.import("cc_chat", _));  
+  main.define("commandPaletteKeybinding", ["module @tomlarkworthy/command-palette", "@variable"], (_, v) => v.import("commandPaletteKeybinding", _));  
+  main.define("commandPaletteOverlay", ["module @tomlarkworthy/command-palette", "@variable"], (_, v) => v.import("commandPaletteOverlay", _));  
+  main.define("commandPaletteStyles", ["module @tomlarkworthy/command-palette", "@variable"], (_, v) => v.import("commandPaletteStyles", _));  
   main.define("apply_theme", ["module @tomlarkworthy/themes", "@variable"], (_, v) => v.import("apply_theme", _));  
   main.define("current_theme", ["module @tomlarkworthy/themes", "@variable"], (_, v) => v.import("current_theme", _));  
+  main.define("change_listener", ["module @tomlarkworthy/local-change-history", "@variable"], (_, v) => v.import("change_listener", _));  
+  main.define("commit_history", ["module @tomlarkworthy/local-change-history", "@variable"], (_, v) => v.import("commit_history", _));  
+  main.define("replay_git", ["module @tomlarkworthy/local-change-history", "@variable"], (_, v) => v.import("replay_git", _));  
+  main.define("lch_config", ["module @tomlarkworthy/local-change-history", "@variable"], (_, v) => v.import("config", "lch_config", _));  
+  main.define("lch_git", ["module @tomlarkworthy/local-change-history", "@variable"], (_, v) => v.import("git", "lch_git", _));  
+  main.define("lch_fs", ["module @tomlarkworthy/local-change-history", "@variable"], (_, v) => v.import("fs", "lch_fs", _));  
   main.define("linkTo", ["module @tomlarkworthy/lopepage-urls", "@variable"], (_, v) => v.import("linkTo", _));  
   main.define("navigate", ["module @tomlarkworthy/lopepage-urls", "@variable"], (_, v) => v.import("navigate", _));  
+  main.define("auto_attach", ["module @tomlarkworthy/editor-5", "@variable"], (_, v) => v.import("auto_attach", _));  
+  main.define("viewof attachContextManu", ["module @tomlarkworthy/editor-5", "@variable"], (_, v) => v.import("viewof attachContextManu", _));  
+  main.define("attachContextManu", ["module @tomlarkworthy/editor-5", "@variable"], (_, v) => v.import("attachContextManu", _));  
   main.define("disk_svg", ["module @tomlarkworthy/exporter-3", "@variable"], (_, v) => v.import("disk_svg", _));  
   main.define("downloadAnchor", ["module @tomlarkworthy/exporter-3", "@variable"], (_, v) => v.import("downloadAnchor", _));  
   main.define("forkAnchor", ["module @tomlarkworthy/exporter-3", "@variable"], (_, v) => v.import("forkAnchor", _));  
@@ -40230,6 +40834,7 @@ export default function define(runtime, observer) {
   $def("_1c3xppz", "lp2_import_host", ["invalidation"], _1c3xppz);  
   $def("_pi4ntk", "lp2_import_sync", ["lp2_import_host","lp2_importWizards"], _pi4ntk);  
   $def("_1c4imop", "lp2_import_drop", ["lp2_page","lp2_import_host","invalidation"], _1c4imop);  
+  $def("_fobdz7", "lp2_reading_mode", ["attachContextManu"], _fobdz7);
   return main;
 }</script>
 

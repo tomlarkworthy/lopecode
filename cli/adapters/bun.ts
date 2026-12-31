@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { boot } from "../core.js";
 import { fs, md5 } from "../fs.js";
-import { runTests } from "../headless/host.js";
+import { runTests, renderPrerender } from "../headless/host.js";
 // @ts-ignore: embedded as text at compile time
 import notebookHtml from "../lope-cli.html" with { type: "text" };
 
@@ -36,6 +36,7 @@ await boot({
   fs,
   md5,
   runTests,
+  prerender: renderPrerender,
   base64Decode: (s: string) => new Uint8Array(Buffer.from(s, "base64")),
   base64Encode: (u8: Uint8Array) => Buffer.from(u8).toString("base64"),
   utf8Decode: (u8: Uint8Array) => Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength).toString("utf8"),

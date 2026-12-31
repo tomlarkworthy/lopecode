@@ -2,7 +2,8 @@
 
 A lopecode notebook is one HTML file. `lope` lists what is inside one, prints any module, cell or
 file from it, splits it into a directory of files and joins them back, and runs its tests. It does
-not open a browser. Only `test` runs the notebook.
+not open a browser. `test` runs a notebook's tests; `bundle --prerender` boots it once to take a
+snapshot.
 
 ```sh
 npx @lopecode/cli ls notebook.html            # Node 22.15+ or 23.5+
@@ -23,6 +24,7 @@ lope ls quick_start.html --spec                             # the notebook spec 
 lope ls notebooks/ --spec                                   # one spec per notebook under a directory
 lope unbundle quick_start.html qs/                          # a directory of files (qs/ must be new or empty)
 lope bundle qs/ -o qs.html                                  # and back
+lope bundle qs/ --prerender -o qs.html                      # also bake a fresh snapshot, no browser
 bunx --bun @lopecode/cli test quick_start.html              # run its test_* cells (needs Bun)
 lope diff a.html:@user/mod b.html                           # the cells that differ between two copies of a module
 lope outdated nb.html --from modules                        # its modules that are behind a directory of modules
@@ -205,11 +207,23 @@ Exporter-3 was changed for this on 2026-12-10, in both canonical notebooks:
 - **`lopemodule`** takes a file as `{bytes, mime}` as well as by URL, so it needs no `fetch`.
 - **Two tests** cover it: `test_bundle_needs_no_runtime` and `test_lopemodule_bytes_match_fetch`.
 
-`test` is the one command that runs the notebook it is given. `headless/host.js` starts
+`test` and `bundle --prerender` are the commands that run the notebook they are given. `headless/host.js` starts
 `headless/run-tests.js` in a process of its own, because `core.js` replaces `Blob`, `Response`, `fetch`
 and `URL.createObjectURL`, and a notebook under test needs the real ones. That process boots the
 notebook with `headless/load-notebook.js`, runs the cells and writes the outcomes to a file; the
 `test` entry of the `commands` cell makes the report from them.
+
+`bundle --prerender` reuses that host and loader, with a browserless snapshot in
+`headless/render-prerender.js`. It builds the page once with no snapshot, boots it in happy-dom,
+clones `#lopepage-2` with its head styles (scripts removed), and passes that as `prerenderHTML` to a
+second `bundle()`. It runs under Bun and Node; the Node adapter adds `--experimental-vm-modules` for
+the child. The compiled binary has no separate script file to spawn and returns an error. The
+snapshot goes into `-o` only; `prerender.html` in the directory is unchanged. It uses the hash in
+`lopecode.json`; there is no `--hash` flag. The notebook's code runs with your user's permissions,
+with no browser sandbox around it. Happy-dom is not a browser: cells that need layout or a real
+browser API can error or stay running, and on 2026-12-31 a `headless: true` notebook
+(`lopecode-tour.html`) left `#lopepage-2` unconnected until `lp2_page` was appended. Check the
+snapshot's text before publishing.
 
 ## The unbundled directory
 

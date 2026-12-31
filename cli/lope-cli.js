@@ -102,7 +102,8 @@ html => {
 )};
 const _bundleDir = function _bundleDir(bundle,lopeHost){return(
 // The notebook for an unbundled directory, through exporter-3's bundle(): no booted notebook, no fetch.
-async dir => {
+// With {prerender: true} it boots the built page headlessly (happy-dom, no browser) and bakes a fresh snapshot.
+async (dir, opts = {}) => {
   const fs = lopeHost.fs;
   const json = JSON.parse(fs.readText(`${ dir }/lopecode.json`));
   const paths = fs.list(dir);
@@ -129,22 +130,27 @@ async dir => {
   const style = json.style.map((url, i) => [url, fs.readText(`${ dir }/style/${ i }.css`)]);
   const system = json.system.map(id => [id, fs.readText(`${ dir }/system/${ id }.b64`)]);
   const read = p => paths.includes(p) ? fs.readText(`${ dir }/${ p }`) : undefined;
-  const prerenderHTML = read("prerender.html");
-  return bundle({
+  const make = (prerenderHTML, prerender) => bundle({
     mains: new Map(json.mains.map(m => [m, true])),
     specs,
     system,
     bootloaderSource: read("bootloader.js"),
     options: {
       style, hash: json.hash, headless: json.headless, tick: json.tick, tickDelayMs: json.tickDelayMs,
-      prerender: json.prerender, prerenderHTML, bootloader: json.bootloader,
+      prerender, prerenderHTML, bootloader: json.bootloader,
       title: json.title, description: json.description, image: json.image, metas: json.metas, head: json.head
     }
   });
+  if (!opts.prerender) return make(read("prerender.html"), json.prerender);
+  const html = await make(undefined, json.prerender);
+  if (!lopeHost.prerender) throw new Error("this host cannot prerender; use Bun or Node with vm modules, not the compiled binary");
+  const r = await lopeHost.prerender(html);
+  if (r.error) throw new Error(r.error);
+  return make(r.prerenderHTML, true);
 }
 )};
 const _VERSION = function _VERSION(){return(
-"0.4.1"
+"0.5.0"
 )};
 const _parseAddress = function _parseAddress(){return(
 // nb.html | nb.html:@user/mod | nb.html:@user/mod#cell | nb.html:@user/mod/file.csv | nb.html:d/… | nb.html:'any id'
@@ -770,7 +776,7 @@ usage: lope <command> [args]
   ls <nb.html|dir> --spec       the notebook spec JSON: md5 per module, imports both ways; one per notebook in a dir
   cat <addr> [-o path]          print a module, a cell, a file or a block
   unbundle <nb.html> [dir]      write a notebook as a directory of files
-  bundle <dir> [-o nb.html]     write a directory back as a notebook
+  bundle <dir> [-o nb.html] [--prerender]   write a directory back as a notebook
   diff <addr> <addr>            the cells that differ between two copies of a module
   check <nb.html> [--base b]    the static checks of a commit: imports, files, cell inputs, a pairing token
   outdated <nb.html> --from s   which modules are behind s: a directory of modules, a notebook or at://DID
@@ -942,16 +948,17 @@ const _commands = function _commands(VERSION,usage,parseAddress,notebookInfo,mod
       }
     },
     bundle: {
-      args: "<dir> [-o nb.html]",
-      help: "Write a directory made by unbundle back as one notebook file, with exporter-3's page and block order. -o defaults to <dir>.html.",
+      args: "<dir> [-o nb.html] [--prerender]",
+      help: `Write a directory made by unbundle back as one notebook file, with exporter-3's page and block order. -o defaults to <dir>.html.
+--prerender boots the built notebook headlessly (happy-dom, no browser) and writes a fresh prerender snapshot into the page.`,
       async run(args) {
-        const o = flag(args, "-o");
+        const o = flag(args, "-o"), prerender = has(args, "--prerender");
         if (args.length !== 1) return null;
         const dir = args[0].replace(/\/$/, "");
         const out = o || dir + ".html";
-        const html = await bundleDir(dir);
+        const html = await bundleDir(dir, { prerender });
         fs.write(out, html);
-        return { err: `${ out }: ${ html.length } chars` };
+        return { err: `${ out }: ${ html.length } chars${ prerender ? `, with prerender` : "" }` };
       }
     },
     diff: {

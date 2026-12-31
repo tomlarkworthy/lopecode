@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { boot } from "../core.js";
 import { fs, md5 } from "../fs.js";
+import { renderPrerender } from "../headless/host.js";
 
 const NB = process.env.LOPE_CLI_NOTEBOOK ?? new URL("../lope-cli.html", import.meta.url);
 if (!process.env.LOPE_CLI_NOTEBOOK && !existsSync(NB)) {
@@ -35,6 +36,7 @@ await boot({
   readText: fs.readText,
   md5,
   runTests: async () => ({ error: "test runs under Bun only: bunx --bun @lopecode/cli test …", code: 1 }),
+  prerender: renderPrerender,
   fs,
   base64Decode: (s) => new Uint8Array(Buffer.from(s, "base64")),
   base64Encode: (u8) => Buffer.from(u8).toString("base64"),

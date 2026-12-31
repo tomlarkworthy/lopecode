@@ -154,6 +154,24 @@ test("bundle refuses a main whose module file was deleted", () => {
     assert.match(r.stderr, /mains has @tomlarkworthy\/exporter-3/);
   } finally { rmSync(t, { recursive: true, force: true }); }
 });
+test("bundle --prerender boots headlessly and writes a fresh snapshot into the page", () => {
+  const t = mkdtempSync(join(tmpdir(), "lope-prerender-"));
+  try {
+    assert.equal(lope("unbundle", NB, `${t}/d`).status, 0);
+    assert.ok(!existsSync(`${t}/d/prerender.html`));
+    const r = lope("bundle", `${t}/d`, "-o", `${t}/o.html`, "--prerender");
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /with prerender/);
+    const html = readFileSync(`${t}/o.html`, "utf8");
+    assert.match(html, /<style id="lope-prerender-style">/);
+    assert.match(html, /<div id="lope-prerender"><style>/);
+    assert.match(html, /<script id="lope-prerender-cleanup">/);
+    assert.ok(html.match(/<div id="lope-prerender">[\s\S]*?<\/div>\n<script id="lope-prerender-cleanup">/)[0].length > 1000);
+    assert.ok(!existsSync(`${t}/d/prerender.html`), "the directory is unchanged");
+    assert.equal(lope("unbundle", `${t}/o.html`, `${t}/e`).status, 0);
+    assert.ok(existsSync(`${t}/e/prerender.html`));
+  } finally { rmSync(t, { recursive: true, force: true }); }
+});
 // a copy of the exporter-3 notebook with extra blocks put in before bootconf.json
 const withBlocks = (t, extra) => {
   const html = readFileSync(NB, "utf8"), at = html.indexOf('<script id="bootconf.json"');

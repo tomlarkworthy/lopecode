@@ -167,6 +167,8 @@ test("bundle --prerender boots headlessly and writes a fresh snapshot into the p
     assert.match(html, /<div id="lope-prerender"><style>/);
     assert.match(html, /<script id="lope-prerender-cleanup">/);
     assert.ok(html.match(/<div id="lope-prerender">[\s\S]*?<\/div>\n<script id="lope-prerender-cleanup">/)[0].length > 1000);
+    assert.match(html, /<div id="lopepage-2" style="[^"]*\binset: 0;/);
+    assert.match(html, /<div class="lp2-host" style="[^"]*\binset: 0;/);
     assert.ok(!existsSync(`${t}/d/prerender.html`), "the directory is unchanged");
     assert.equal(lope("unbundle", `${t}/o.html`, `${t}/e`).status, 0);
     assert.ok(existsSync(`${t}/e/prerender.html`));

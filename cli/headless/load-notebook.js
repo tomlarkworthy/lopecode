@@ -91,8 +91,19 @@ export async function loadNotebook(notebookPath, options = {}) {
       if (sym.description !== "cloneNode") delete w.HTMLScriptElement.prototype[sym];
     }
   };
+  // happy-dom has no CSSStyleDeclaration.inset, so Object.assign(style, {inset:'0'}) drops it and a cloned lopepage-2 loses its fill.
+  const addInsetStyle = (w) => {
+    const p = w.CSSStyleDeclaration?.prototype;
+    if (p && !Object.getOwnPropertyDescriptor(p, "inset"))
+      Object.defineProperty(p, "inset", {
+        configurable: true,
+        get() { return this.getPropertyValue("inset"); },
+        set(v) { this.setProperty("inset", String(v)); },
+      });
+  };
   let domWindow = new Window({ url: windowUrl, settings: windowSettings });
   dropScriptLoader(domWindow);
+  addInsetStyle(domWindow);
   domWindow.document.write(rawHtml);
 
   // happy-dom 20.x abandons the rest of the document when it meets a <style> inside an
@@ -109,6 +120,7 @@ export async function loadNotebook(notebookPath, options = {}) {
       domWindow.close();
       domWindow = new Window({ url: windowUrl, settings: windowSettings });
       dropScriptLoader(domWindow);
+      addInsetStyle(domWindow);
       domWindow.document.write(rawHtml.slice(0, start) + rawHtml.slice(end));
     }
   }

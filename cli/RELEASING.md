@@ -58,6 +58,13 @@ entry there expires if nothing is published through it within 2 days, and npm ch
   `oidc Failed token exchange request with body message: OIDC token exchange error - package not found`: npmjs.com had
   no trusted publisher that matched this repository and workflow. Once the owner had corrected it, a re-run published.
 
+- **0.5.0, 2026-12-31.** New: `lope bundle <dir> --prerender` builds a page, boots it without a browser in the
+  happy-dom host of `lope test` (`headless/render-prerender.js`), and writes a fresh exporter-3 prerender snapshot
+  into `-o`. The compiled binary returns an error; happy-dom is not a browser and a few cells can still error.
+  The first push (`5448eb0`) failed CI's round trip on `notebooks/ledger.html`: its head still held `&#x27;` from
+  the metadata backfill where `lopebook()` writes `'`. Fixed in `34f32fc`, which `cli-v0.5.0` tags. Run
+  53000665914 passed both Node versions and published with provenance at 16:37:49Z on the first attempt.
+
 ## Checking a release from a machine with a registry filter
 
 On a machine running Aikido Device Protection, a package published in the last day or so looks

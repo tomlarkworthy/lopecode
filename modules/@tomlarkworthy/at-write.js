@@ -1137,7 +1137,7 @@ A record at \`at://{did}/com.lopecode.bundle/{rkey}\`. One record per published 
 |---------------|----------|---------|
 | \`$type\` | string | always \`"com.lopecode.bundle"\` |
 | \`title\` | string | human title |
-| \`files\` | array | one entry per \`<script id data-mime>\` block |
+| \`files\` | array | one entry per \`<script id data-mime>\` block, plus \`prerender.html\` when the page carries exporter-3's prerender wrapper |
 | \`createdAt\` | datetime | ISO 8601 |
 | \`description\` | string? | mirror of \`og:description\`, read back off the head |
 | \`coverImage\` | blob? | the \`poster\` blob of the \`com.lopecode.media\` record \`og:image\` names — a standalone PDS blob, not a bundle file |
@@ -1148,14 +1148,14 @@ Each \`files[]\` entry:
 
 | field       | type   | meaning |
 |-------------|--------|---------|
-| \`id\`      | string | script tag id, e.g. \`@user/module\`, \`@user/module/asset.png\`, \`bootconf.json\` |
+| \`id\`      | string | script tag id, e.g. \`@user/module\`, \`@user/module/asset.png\`, \`bootconf.json\`, or \`prerender.html\` for the wrapper |
 | \`encoding\`| string | \`"text"\` or \`"base64"\` from \`data-encoding\` |
 | \`blob\`    | blob   | atproto blob ref — carries CID (v1 raw + sha-256), \`mimeType\`, \`size\` |
 
 ### Pipeline
 
 1. **Source**: \`exportToHTML\` from \`@tomlarkworthy/exporter-3\` serializes the running runtime, *or* \`file.text()\` reads a dropped \`.html\` lopebook. The head is read once here to prefill the title, description, poster and video fields.
-2. \`DOMParser\` extracts every \`<script id data-mime>\` block.
+2. \`DOMParser\` extracts every \`<script id data-mime>\` block; when the page carries exporter-3's prerender wrapper (\`#lope-prerender-style\`, \`#lope-prerender\`, \`#lope-prerender-cleanup\`), it adds the three as one \`prerender.html\` file (\`text/html\`, \`text\`).
 3. Compute CID v1 (raw codec, sha-256) per block client-side.
 4. Diff against the per-DID set of CIDs cached in \`localStorage\`; the dialog renders \`NEW\` vs \`CACHED\` for each block before you click Publish.
 5. On Publish: resolve the poster to a \`com.lopecode.media\` record, write title/description/\`og:image\`/\`og:video\` into the head, and read the head back. Everything below uses what was read.
@@ -2158,6 +2158,25 @@ async html => {
         const encoding = (el.getAttribute('data-encoding') || 'text').toLowerCase();
         const body = el.textContent || '';
         const bytes = encoding === 'base64' ? decodeBase64(body) : textBytes(body);
+        const cid = await utils.computeCid(bytes);
+        files.push({
+            id,
+            mime,
+            encoding,
+            bytes,
+            size: bytes.length,
+            cid
+        });
+    }
+    const preStyle = doc.querySelector('#lope-prerender-style');
+    const preDiv = doc.querySelector('#lope-prerender');
+    const preCleanup = doc.querySelector('#lope-prerender-cleanup');
+    if (preStyle && preDiv && preCleanup && !files.some(f => f.id === 'prerender.html')) {
+        const id = 'prerender.html';
+        const mime = 'text/html';
+        const encoding = 'text';
+        const body = [preStyle.outerHTML, preDiv.outerHTML, preCleanup.outerHTML].join('\n');
+        const bytes = textBytes(body);
         const cid = await utils.computeCid(bytes);
         files.push({
             id,

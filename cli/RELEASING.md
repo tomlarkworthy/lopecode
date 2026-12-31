@@ -65,6 +65,14 @@ entry there expires if nothing is published through it within 2 days, and npm ch
   the metadata backfill where `lopebook()` writes `'`. Fixed in `34f32fc`, which `cli-v0.5.0` tags. Run
   53000665914 passed both Node versions and published with provenance at 16:37:49Z on the first attempt.
 
+- **0.5.1, 2026-12-31.** `bundle --prerender` snapshots were not centred before boot:
+  happy-dom 20.8.4's `CSSStyleDeclaration` has no `inset` descriptor, so `load-notebook.js` dropped
+  `inset: 0` when the page cloned `#lopepage-2`, and `.lp2-host` (position: absolute) shrank to
+  content width instead of filling the 1280x800 viewport. `load-notebook.js` now defines the `inset`
+  accessor; `commands.test.mjs` asserts `inset: 0` on `#lopepage-2` and `.lp2-host`. Tag
+  `cli-v0.5.1` on 0f85414; run 53048694341 passed both Node versions and published at 22:31:55Z on
+  the first attempt.
+
 ## Checking a release from a machine with a registry filter
 
 On a machine running Aikido Device Protection, a package published in the last day or so looks

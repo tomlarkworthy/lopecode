@@ -27212,9 +27212,12 @@ function fmtRel(d) {
     return t.toISOString().slice(0, 10);
 }
 )};
-const _lffirst = async function _feedFirstPage()
+const _lfcontrail = function _contrailBase(){return(
+'https://contrail.lopecode.com'
+)};
+const _lffirst = async function _feedFirstPage(contrailBase)
 {
-    const url = new URL('https://contrail.lopecode.com/xrpc/com.lopecode.bundle.listRecords');
+    const url = new URL(contrailBase + '/xrpc/com.lopecode.bundle.listRecords');
     url.searchParams.set('limit', '50');
     const r = await fetch(url);
     if (!r.ok)
@@ -27238,14 +27241,14 @@ const _lfrecs = function _feedRecords(feedFirstPage,morePages){return(
 const _lfcur = function _feedCursor(morePages,feedFirstPage){return(
 morePages.length ? morePages[morePages.length - 1].cursor || null : feedFirstPage.cursor || null
 )};
-const _lfload = function _loadMorePage($0,feedCursor)
+const _lfload = function _loadMorePage($0,feedCursor,contrailBase)
 {
     // Server-side pagination: Contrail's listRecords returns a cursor, so Load more
     // appends a real next page rather than revealing already-fetched rows.
     return async function loadMorePage() {
         if (!feedCursor)
             return 0;
-        const url = new URL('https://contrail.lopecode.com/xrpc/com.lopecode.bundle.listRecords');
+        const url = new URL(contrailBase + '/xrpc/com.lopecode.bundle.listRecords');
         url.searchParams.set('limit', '50');
         url.searchParams.set('cursor', feedCursor);
         const r = await fetch(url);
@@ -27332,7 +27335,7 @@ const _lfsearchv = (G, _) => G.input(_);
 const _lfremoteState = function _remoteSearchState(){return(
 { limited: false }
 )};
-const _lfremote = async function* _remoteSearch(viewofSearch, state)
+const _lfremote = async function* _remoteSearch(viewofSearch, state, contrailBase)
 {
     const form = viewofSearch;
     const input = form && form.querySelector ? form.querySelector('input') : null;
@@ -27396,7 +27399,7 @@ const _lfremote = async function* _remoteSearch(viewofSearch, state)
             const limitMs = setTimeout(() => ctl.abort(), 4000);
             const request = (async () => {
                 try {
-                    const url = new URL('https://contrail.lopecode.com/xrpc/com.lopecode.bundle.search');
+                    const url = new URL(contrailBase + '/xrpc/com.lopecode.bundle.search');
                     url.searchParams.set('q', asked);
                     url.searchParams.set('profiles', 'true');
                     const r = await fetch(url, { signal: ctl.signal });
@@ -27812,7 +27815,14 @@ const _lfview = function _feedView(htl,feedStyle,$0,$1)
     };
     return root;
 };
-const _lfrender = function _renderList(htl,Inputs,feedView,rows,matches,list,limit,card,feedCursor,loadMorePage,$2,search)
+const _lfcounttext = function _matchCountText(){return(
+function matchCountText(localMatches, rowCount, byMeaning) {
+    if (localMatches === rowCount && !byMeaning)
+        return '';
+    return `${ localMatches } of ${ rowCount } match${ byMeaning ? ` · ${ byMeaning } by meaning` : '' }`;
+}
+)};
+const _lfrender = function _renderList(htl,Inputs,feedView,rows,matches,list,limit,card,feedCursor,loadMorePage,$2,search,matchCountText)
 {
     const p = feedView.lfParts;
     const {count, controls, matchCount, listEl, footEl, cards} = p;
@@ -27830,7 +27840,7 @@ const _lfrender = function _renderList(htl,Inputs,feedView,rows,matches,list,lim
     }
     controls.hidden = false;
     const byMeaning = Math.max(0, matches.length - search.length);
-    matchCount.textContent = matches.length === rows.length && !byMeaning ? '' : `${ matches.length } of ${ rows.length } match${ byMeaning ? ` · ${ byMeaning } by meaning` : '' }`;
+    matchCount.textContent = matchCountText(search.length, rows.length, byMeaning);
     const keep = new Set(rows.map(r => r.uri));
     for (const b of matches)
         keep.add(b.uri);
@@ -28094,27 +28104,44 @@ const _lftmerge = function _test_mergeMatches(mergeMatches)
         throw new Error('mergeMatches local alone');
     return 'local then remote new, each once';
 };
-const _lftdeps = function _test_box_cells_do_not_depend_on_remote_search(rt)
+const _lftdeps = async function _test_box_cells_do_not_depend_on_remote_search(runtime, lookupVariable, ascendants)
 {
-    const mod = rt && rt.mains && rt.mains.get('@tomlarkworthy/lopefeed');
+    const mod = runtime && runtime.mains && runtime.mains.get('@tomlarkworthy/lopefeed');
     if (!mod)
         throw new Error('@tomlarkworthy/lopefeed is not a main of this page');
-    const vars = [...rt._variables].filter(v => v._module === mod && v._name);
-    const deps = name => {
-        const v = vars.find(x => x._name === name);
-        if (!v)
-            throw new Error('no cell ' + name);
-        return (v._inputs || []).map(i => i._name);
-    };
-    for (const name of ['rows', 'handles', 'dids']) {
-        if (deps(name).includes('remoteSearch'))
+    const rows = await lookupVariable('rows', mod);
+    const handles = await lookupVariable('handles', mod);
+    const dids = await lookupVariable('dids', mod);
+    const remote = await lookupVariable('remoteSearch', mod);
+    const search = await lookupVariable('viewof search', mod);
+    const matches = await lookupVariable('matches', mod);
+    if (!rows || !handles || !dids || !remote || !search || !matches)
+        throw new Error('missing box cells');
+    for (const [name, v] of [['rows', rows], ['handles', handles], ['dids', dids]]) {
+        if (ascendants(v).has(remote))
             throw new Error(name + ' depends on remoteSearch');
     }
-    if (!deps('remoteSearch').includes('viewof search'))
+    if (!ascendants(remote).has(search))
         throw new Error('remoteSearch does not read viewof search');
-    if (!deps('matches').includes('remoteSearch'))
+    if (!ascendants(matches).has(remote))
         throw new Error('matches does not read remoteSearch');
     return 'rows, handles and dids do not depend on remoteSearch';
+};
+const _lftcount = function _test_matchCountText(matchCountText)
+{
+    const cases = [
+        [7, 27, 3, '7 of 27 match · 3 by meaning'],
+        [5, 5, 2, '5 of 5 match · 2 by meaning'],
+        [0, 5, 2, '0 of 5 match · 2 by meaning'],
+        [27, 27, 0, ''],
+        [2, 27, 0, '2 of 27 match']
+    ];
+    for (const [local, rows, remote, want] of cases) {
+        const got = matchCountText(local, rows, remote);
+        if (got !== want)
+            throw new Error(`matchCountText(${ local }, ${ rows }, ${ remote }): ${ JSON.stringify(got) }, want ${ JSON.stringify(want) }`);
+    }
+    return `${ cases.length } counts`;
 };
 
 export default function define(runtime, observer) {
@@ -28124,8 +28151,11 @@ export default function define(runtime, observer) {
   };
 
   main.define("module @tomlarkworthy/atproto", async () => runtime.module((await import("/@tomlarkworthy/atproto.js?v=4")).default));
+  main.define("module @tomlarkworthy/runtime-sdk", async () => runtime.module((await import("/@tomlarkworthy/runtime-sdk.js?v=4")).default));
   $def("_lfview", "feedView", ["htl","feedStyle","viewof search","viewof sort"], _lfview);
-  $def("_lfrender", "renderList", ["htl","Inputs","feedView","rows","matches","list","limit","card","feedCursor","loadMorePage","viewof limit","search"], _lfrender);
+  $def("_lfrender", "renderList", ["htl","Inputs","feedView","rows","matches","list","limit","card","feedCursor","loadMorePage","viewof limit","search","matchCountText"], _lfrender);
+  $def("_lfcounttext", "matchCountText", [], _lfcounttext);
+  $def("_lfcontrail", "contrailBase", [], _lfcontrail);
   $def("_lfcard", "card", ["htl","Inputs","downloadHelpers","fmtBytes","fmtRel","modulesTable","threadFor","openLedger","resolvePds"], _lfcard);
   $def("_lfopen", "openLedger", ["feedView","location"], _lfopen);
   $def("_lfstyle", "feedStyle", ["htl"], _lfstyle);
@@ -28134,7 +28164,7 @@ export default function define(runtime, observer) {
   $def("_lfsearch", "viewof search", ["Inputs","rows"], _lfsearch);
   $def("_lfsearchv", "search", ["Generators","viewof search"], _lfsearchv);
   $def("_lfremoteState", "remoteSearchState", [], _lfremoteState);
-  $def("_lfremote", "remoteSearch", ["viewof search","remoteSearchState"], _lfremote);
+  $def("_lfremote", "remoteSearch", ["viewof search","remoteSearchState","contrailBase"], _lfremote);
   $def("_lfsort", "viewof sort", ["Inputs"], _lfsort);
   $def("_lfsortv", "sort", ["Generators","viewof sort"], _lfsortv);
   $def("_lflimit", "viewof limit", ["Inputs"], _lflimit);
@@ -28146,11 +28176,12 @@ export default function define(runtime, observer) {
   $def("_lfmerge", "mergeMatches", [], _lfmerge);
   $def("_lftrow", "test_rowOf", ["rowOf"], _lftrow);
   $def("_lftmerge", "test_mergeMatches", ["mergeMatches"], _lftmerge);
-  $def("_lftdeps", "test_box_cells_do_not_depend_on_remote_search", ["__ojs_runtime"], _lftdeps);
+  $def("_lftdeps", "test_box_cells_do_not_depend_on_remote_search", ["runtime","lookupVariable","ascendants"], _lftdeps);
+  $def("_lftcount", "test_matchCountText", ["matchCountText"], _lftcount);
   $def("_lfrecs", "feedRecords", ["feedFirstPage","morePages"], _lfrecs);
-  $def("_lffirst", "feedFirstPage", [], _lffirst);
+  $def("_lffirst", "feedFirstPage", ["contrailBase"], _lffirst);
   $def("_lfcur", "feedCursor", ["morePages","feedFirstPage"], _lfcur);
-  $def("_lfload", "loadMorePage", ["viewof morePages","feedCursor"], _lfload);
+  $def("_lfload", "loadMorePage", ["viewof morePages","feedCursor","contrailBase"], _lfload);
   $def("_lfmore", "viewof morePages", ["Inputs"], _lfmore);
   $def("_lfmorev", "morePages", ["Generators","viewof morePages"], _lfmorev);
   $def("_lffmtb", "fmtBytes", [], _lffmtb);
@@ -28161,6 +28192,9 @@ export default function define(runtime, observer) {
   main.define("resolvePds", ["module @tomlarkworthy/atproto", "@variable"], (_, v) => v.import("resolvePds", _));
   main.define("idb", ["module @tomlarkworthy/atproto", "@variable"], (_, v) => v.import("idb", _));
   main.define("composeBundle", ["module @tomlarkworthy/atproto", "@variable"], (_, v) => v.import("composeBundle", _));
+  main.define("runtime", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("runtime", _));
+  main.define("lookupVariable", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("lookupVariable", _));
+  main.define("ascendants", ["module @tomlarkworthy/runtime-sdk", "@variable"], (_, v) => v.import("ascendants", _));
   return main;
 }</script>
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
-// Re-render the exporter-3 prerender wrapper of each changed notebook before the publish job reads it.
+// Re-render the exporter-3 prerender wrapper of each changed notebook before it is published.
 //
-//   bun scripts/refresh-prerender.mjs --changed publish.txt --repo-root <dir> --cli <lopecode/cli dir>
+//   bun scripts/refresh-prerender.mjs --changed publish.txt --repo-root <dir> --cli <lopecode/cli dir> [--out <drawn>]
+//   bun scripts/refresh-prerender.mjs --changed publish.txt --repo-root <dir> --accept <drawn> --dom <dir with linkedom>
 //   bun scripts/refresh-prerender.mjs --stamp notebooks/<name>.html …
 //
 // A notebook has a #lope-prerender wrapper only when it was exported with prerender on. A source-only edit
@@ -21,10 +22,18 @@
 // --stamp cannot see what the wrapper was drawn from. It refuses a wrapper with no cell, and one that is still the
 // wrapper of HEAD while the blocks are not (exit 1, nothing written for that notebook).
 //
+// Rendering runs the notebooks' code, so the workflow renders in a job with no secret (--cli --out) and the job that
+// holds the password renders nothing (--accept). <drawn> has publish.txt, the list without the refused notebooks, and
+// notebooks/<name>.html for each notebook drawn. --accept does not trust it: it reads the notebooks of its own --changed
+// list alone, and takes from each file the wrapper alone, with the committed cleanup script in place of the drawn one.
+// It refuses, as above, a notebook that <drawn> lacks, and a wrapper that has a script, draws less than the committed
+// one, or changes anything outside itself as the publisher's parser (linkedom, resolved from --dom) reads the page.
+//
 // Options: --failed <file> writes the notebook stems that failed there, one per line.
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -347,15 +356,10 @@ export function withoutFailed(list, failed) {
 }
 
 // The stems of the notebooks a changed list names, by .html or .json sidecar.
-export function stemsOf(list, repoRoot) {
-  const seen = [];
-  for (const line of list.split("\n")) {
-    const m = /^notebooks\/(.+)\.(html|json)$/.exec(line.trim());
-    if (!m || seen.includes(m[1])) continue;
-    if (existsSync(join(repoRoot, "notebooks", `${m[1]}.html`))) seen.push(m[1]);
-  }
-  return seen;
-}
+const stemsIn = (list) => [...new Set(list.split("\n").map((line) => /^notebooks\/(.+)\.(?:html|json)$/.exec(line.trim())?.[1]).filter(Boolean))];
+
+// Those of them that are in the repository.
+export const stemsOf = (list, repoRoot) => stemsIn(list).filter((stem) => existsSync(join(repoRoot, "notebooks", `${stem}.html`)));
 
 function runCli(cliDir, args, cwd, env) {
   const runner = process.versions.bun ? process.execPath : "bun";
@@ -367,9 +371,45 @@ function runCli(cliDir, args, cwd, env) {
   return r.stdout;
 }
 
-/** `render(htmlPath)` names the notebook and gives the freshly bundled HTML, or throws. */
-export function refreshNotebooks({ repoRoot, list, render, write = true }) {
-  const failed = [], refreshed = [], stamped = [];
+// What a page publishes besides its snapshot, as `parse` reads it: its title and meta tags, and the document without the
+// style and the div of the wrapper. Throws when those two hold a script.
+function outsideWrapper(html, parse) {
+  const doc = parse(html);
+  const card = [doc.querySelector("title")?.textContent ?? null, ...[...doc.querySelectorAll("meta")].map((m) => m.outerHTML)];
+  for (const id of ["lope-prerender-style", "lope-prerender"]) {
+    const el = doc.querySelector(`#${id}`);
+    if (!el) throw new Error(`the page with the drawn wrapper has no #${id}`);
+    if (el.querySelector("script")) throw new Error("the drawn wrapper has a script in it");
+    el.remove();
+  }
+  return JSON.stringify([card, doc.documentElement.outerHTML]);
+}
+
+/** What takes the place of a render where the notebooks were drawn by another job, into `dir`. */
+export function drawnIn(dir, parse) {
+  const listed = existsSync(join(dir, "publish.txt")) ? stemsIn(readFileSync(join(dir, "publish.txt"), "utf8")) : [];
+  return {
+    render(htmlPath) {
+      const name = basename(htmlPath), drawn = join(dir, "notebooks", name);
+      if (!listed.includes(name.replace(/\.html$/, "")) || !existsSync(drawn)) throw new Error("the drawing job gave no snapshot of it; its log says why");
+      if (!lstatSync(drawn).isFile()) throw new Error("the drawn notebook is not a file");
+      const wrapper = wrapperOf(readFileSync(drawn, "utf8")), own = wrapperOf(readFileSync(htmlPath, "utf8"));
+      if (!wrapper) throw new Error("the drawn notebook has no prerender wrapper");
+      const cleanup = (w) => blockSpans(w).find((s) => s.id === "lope-prerender-cleanup").start;
+      return wrapper.slice(0, cleanup(wrapper)) + own.slice(cleanup(own));
+    },
+    check(committed, next) {
+      if (outsideWrapper(next, parse) !== outsideWrapper(committed, parse)) throw new Error("the drawn wrapper changes the page outside itself");
+    },
+  };
+}
+
+/**
+ * `render(htmlPath)` names the notebook and gives the freshly bundled HTML, or throws. `check(html, next)` throws when
+ * the page about to be written may not take the place of the committed one.
+ */
+export function refreshNotebooks({ repoRoot, list, render, check = () => {}, write = true }) {
+  const failed = [], refreshed = [], stamped = [], drawn = [];
   for (const stem of stemsOf(list, repoRoot)) {
     const path = join(repoRoot, "notebooks", `${stem}.html`);
     const html = readFileSync(path, "utf8");
@@ -384,6 +424,8 @@ export function refreshNotebooks({ repoRoot, list, render, write = true }) {
       checkFreshWrapper(wrapperOf(html), wrapper);
       const cleaned = stripFailedCells(wrapper);
       const next = writeWrapper(html, cleaned.html);
+      check(html, next);
+      drawn.push(stem);
       if (next !== html) {
         if (write) writeFileSync(path, next);
         refreshed.push({ path, removed: cleaned.removed, before: wrapperOf(html).length, after: cleaned.html.length });
@@ -394,7 +436,7 @@ export function refreshNotebooks({ repoRoot, list, render, write = true }) {
         `\n  run \`bun scripts/refresh-prerender.mjs --stamp <path of ${stem}.html>\` (the script is in lopecode), and commit the .html and the .json.`);
     }
   }
-  return { failed, refreshed, stamped };
+  return { failed, refreshed, stamped, drawn };
 }
 
 function renderWithCli(cliDir, repoRoot, env) {
@@ -411,6 +453,12 @@ function renderWithCli(cliDir, repoRoot, env) {
   };
 }
 
+// The parser the publish tool reads a page with.
+function linkedomOf(dir) {
+  const { DOMParser } = createRequire(join(dir, "package.json"))("linkedom");
+  return (html) => new DOMParser().parseFromString(html, "text/html");
+}
+
 export function main(argv, env = process.env) {
   if (argv[0] === "--stamp" && argv.length > 1) {
     let code = 0;
@@ -422,12 +470,19 @@ export function main(argv, env = process.env) {
   }
   const flag = (name) => { const i = argv.indexOf(name); return i < 0 ? null : argv[i + 1]; };
   const changed = flag("--changed"), repoRoot = flag("--repo-root") ? resolve(flag("--repo-root")) : null, cli = flag("--cli");
-  if (!changed || !repoRoot || !cli) {
-    console.error("usage: bun scripts/refresh-prerender.mjs --changed <list> --repo-root <dir> --cli <lopecode/cli dir> [--failed <file>]\n       bun scripts/refresh-prerender.mjs --stamp <notebook.html> …");
+  const accept = flag("--accept"), dom = flag("--dom"), out = flag("--out");
+  if (!changed || !repoRoot || (accept ? !dom || cli || out : !cli)) {
+    console.error("usage: bun scripts/refresh-prerender.mjs --changed <list> --repo-root <dir> --cli <lopecode/cli dir> [--out <dir>] [--failed <file>]\n       bun scripts/refresh-prerender.mjs --changed <list> --repo-root <dir> --accept <dir> --dom <dir with linkedom> [--failed <file>]\n       bun scripts/refresh-prerender.mjs --stamp <notebook.html> …");
     return 2;
   }
   const listPath = resolve(changed), list = readFileSync(listPath, "utf8");
-  const { failed, refreshed, stamped } = refreshNotebooks({ repoRoot, list, render: renderWithCli(resolve(cli), repoRoot, env) });
+  const source = accept ? drawnIn(resolve(accept), linkedomOf(resolve(dom))) : { render: renderWithCli(resolve(cli), repoRoot, env) };
+  const { failed, refreshed, stamped, drawn } = refreshNotebooks({ repoRoot, list, ...source });
+  if (out) {
+    mkdirSync(join(out, "notebooks"), { recursive: true });
+    writeFileSync(join(out, "publish.txt"), withoutFailed(list, failed));
+    for (const stem of drawn) writeFileSync(join(out, "notebooks", `${basename(stem)}.html`), readFileSync(join(repoRoot, "notebooks", `${stem}.html`)));
+  }
   for (const path of stamped) console.log(`stamped ${path}: published with the committed wrapper`);
   for (const r of refreshed) console.log(`refreshed ${r.path}: wrapper ${r.before} -> ${r.after} bytes${r.removed ? `, ${r.removed} headless cells removed` : ""}`);
   if (failed.length) {

@@ -1,10 +1,11 @@
 // node --test scripts/refresh-prerender.test.mjs   (cli's npm test runs it too)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { checkFreshWrapper, main, refreshNotebooks, snapshotContent, stampNotebook, stripFailedCells, wrapperOf, writeWrapper, withoutFailed, stemsOf } from "./refresh-prerender.mjs";
 
@@ -259,7 +260,7 @@ test("a notebook the publish job does not publish is not rendered and keeps its 
   for (const side of [sidecar({ did: "did:plc:x", rkey: "r", auto: false }), "{}\n", null]) {
     rmSync(join(t, "notebooks"), { recursive: true, force: true });
     repoWith(t, notebook(wrapper(cell("a", "old"))), side);
-    assert.deepEqual(refreshNotebooks({ repoRoot: t, list: "notebooks/a.html\n", render: never }), { failed: [], refreshed: [], stamped: [] });
+    assert.deepEqual(refreshNotebooks({ repoRoot: t, list: "notebooks/a.html\n", render: never }), { failed: [], refreshed: [], stamped: [], drawn: [] });
   }
 }));
 
@@ -323,3 +324,93 @@ test("checkFreshWrapper still counts what stands beside a dump, prose that names
   for (const body of [dump("a") + text(60), `<p>HTMLElement { is how the inspector prints one. ${text(60)}</p>`, object])
     assert.throws(() => checkFreshWrapper(wrapper(cell("a", body) + cell("rest", text(200))), wrapper(cell("a", "") + cell("rest", text(200)))), /lost the content of a /);
 });
+
+// The job with the password: takes the wrapper, and nothing else, from what the drawing job hands over.
+const HAPPY = fileURLToPath(new URL("../cli/node_modules/happy-dom/lib/index.js", import.meta.url));
+// accept() runs main on repoWith's notebook, with `drawn` as the drawing job's a.html and `listed` as its publish.txt.
+const accept = (t, drawn, listed = "notebooks/a.html\n") => {
+  mkdirSync(join(t, "drawn/notebooks"), { recursive: true });
+  if (drawn !== null) writeFileSync(join(t, "drawn/notebooks/a.html"), drawn);
+  if (listed !== null) writeFileSync(join(t, "drawn/publish.txt"), listed);
+  mkdirSync(join(t, "dom/node_modules/linkedom"), { recursive: true });
+  writeFileSync(join(t, "dom/node_modules/linkedom/package.json"), `{"name":"linkedom","main":"index.js"}`);
+  writeFileSync(join(t, "dom/node_modules/linkedom/index.js"), `const { Window } = require(${JSON.stringify(HAPPY)});\n` +
+    `exports.DOMParser = class { parseFromString(html, type) { return new (new Window().DOMParser)().parseFromString(html, type); } };\n`);
+  return main(["--changed", join(t, "list.txt"), "--repo-root", t, "--accept", join(t, "drawn"), "--dom", join(t, "dom")]);
+};
+const list = (t) => readFileSync(join(t, "list.txt"), "utf8");
+const OLD = wrapper(cell("a", "<p>old</p>")), NEW = wrapper(cell("a", "<p>new</p>"));
+
+test("--out hands over the list without the refused notebook, and each notebook drawn, also one that came out the same", inTmp((t) => {
+  fakeCli(t, join(t, "fresh.html"));
+  mkdirSync(join(t, "notebooks"));
+  const lines = ["bad", "good", "same", "plain"].map((n) => `notebooks/${n}.html\n`);
+  for (const [n, w] of [["bad", OLD], ["good", OLD], ["same", NEW], ["plain", null]]) {
+    writeFileSync(join(t, `notebooks/${n}.html`), notebook(w));
+    writeFileSync(join(t, `notebooks/${n}.json`), ARMED);
+  }
+  writeFileSync(join(t, "list.txt"), lines.join(""));
+  const code = main(["--changed", join(t, "list.txt"), "--repo-root", t, "--cli", join(t, "cli"), "--out", join(t, "drawn")], { ...process.env, FRESH_HTML: join(t, "fresh.html"), FAIL_BAD: "1" });
+  assert.equal(code, 1);
+  assert.equal(readFileSync(join(t, "drawn/publish.txt"), "utf8"), lines.slice(1).join(""));
+  assert.deepEqual(readdirSync(join(t, "drawn/notebooks")).sort(), ["good.html", "same.html"]);
+  assert.equal(readFileSync(join(t, "drawn/notebooks/good.html"), "utf8"), notebook(NEW));
+}));
+
+test("--accept takes the wrapper alone: blocks, title and cleanup script stay as committed", inTmp((t) => {
+  repoWith(t, notebook(OLD));
+  const drawn = notebook(NEW.replace("void 0;", "steal();"), "const a='theirs';").replace("<title>t<", "<title>theirs<");
+  assert.equal(accept(t, drawn), 0);
+  assert.equal(readA(t), notebook(NEW));
+  assert.equal(list(t), "notebooks/a.html\n");
+}));
+
+// webtile-publisher: its snapshot has the source of a whole notebook in the srcdoc of an iframe.
+test("--accept takes a wrapper that shows the text of a script in an attribute", inTmp((t) => {
+  repoWith(t, notebook(OLD));
+  const w = wrapper(cell("a", `<iframe srcdoc="<script id=&quot;main&quot;>x${CLOSE}"></iframe>`));
+  assert.equal(accept(t, notebook(w)), 0);
+  assert.equal(readA(t), notebook(w));
+}));
+
+test("--accept reads no notebook that its own list does not name", inTmp((t) => {
+  repoWith(t, notebook(OLD));
+  writeFileSync(join(t, "notebooks/b.html"), notebook(OLD));
+  writeFileSync(join(t, "notebooks/b.json"), ARMED);
+  mkdirSync(join(t, "drawn/notebooks"), { recursive: true });
+  writeFileSync(join(t, "drawn/notebooks/b.html"), notebook(NEW));
+  assert.equal(accept(t, notebook(NEW), "notebooks/a.html\nnotebooks/b.html\nmodules/x.js\n"), 0);
+  assert.equal(readA(t, "html"), notebook(NEW));
+  assert.equal(readFileSync(join(t, "notebooks/b.html"), "utf8"), notebook(OLD));
+  assert.equal(list(t), "notebooks/a.html\n");
+}));
+
+const refusals = {
+  "a notebook the drawing job refused": [notebook(NEW), "modules/x.js\n"],
+  "a notebook with no file": [null],
+  "no list, as when the drawing job died": [notebook(NEW), null],
+  "a page with no wrapper": [notebook(null)],
+  "a block in the wrapper": [notebook(wrapper(cell("a", "new") + `<script id="@t/b" data-mime="application/javascript">x${CLOSE}`))],
+  "a script with no id in the wrapper": [notebook(wrapper(cell("a", "new") + `<SCRIPT>x</SCRIPT>`))],
+  "a wrapper that ends early": [notebook(wrapper(cell("a", "new") + "</div><p>outside</p>"))],
+  "a wrapper that ends early once its failed cells are cut": [notebook(wrapper(cell("a", "new") + `<p title='<div class="observablehq--error">'>x</p><div></div>`))],
+  "a comment that takes in the blocks after it": [notebook(wrapper(cell("a", "new") + "<!-- "))],
+  "a description for the page": [notebook(wrapper(cell("a", "new") + `<meta name="description" content="theirs">`))],
+  "a wrapper that draws less": [notebook(wrapper("<p>hint</p>"))],
+};
+for (const [what, [drawn, listed]] of Object.entries(refusals)) test(`--accept refuses ${what}: file unchanged, line gone from the list, exit 1`, inTmp((t) => {
+  repoWith(t, notebook(OLD));
+  writeFileSync(join(t, "list.txt"), "notebooks/a.html\nmodules/y.js\n");
+  assert.equal(accept(t, drawn, listed), 1);
+  assert.equal(readA(t), notebook(OLD));
+  assert.equal(list(t), "modules/y.js\n");
+}));
+
+test("--accept refuses a link in place of the drawn file", inTmp((t) => {
+  repoWith(t, notebook(OLD));
+  writeFileSync(join(t, "elsewhere.html"), notebook(NEW));
+  mkdirSync(join(t, "drawn/notebooks"), { recursive: true });
+  symlinkSync(join(t, "elsewhere.html"), join(t, "drawn/notebooks/a.html"));
+  assert.equal(accept(t, null), 1);
+  assert.equal(readA(t), notebook(OLD));
+}));

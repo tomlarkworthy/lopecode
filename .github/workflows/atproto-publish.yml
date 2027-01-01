@@ -26,9 +26,119 @@ concurrency:
   group: atproto-publish
   cancel-in-progress: false
 
+# Drawing a snapshot runs the code of the notebook and of what it loads, which can change any later step of its job. So
+# `draw` has no secret, and `publish`, which has the password, runs no notebook but the publisher. `collect` comes before
+# the drawing, so what it hands to `publish` was not made by a notebook.
 jobs:
-  publish:
+  collect:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      skip: ${{ steps.changed.outputs.skip }}
+      changed: ${{ steps.lists.outputs.changed }}
+      publish: ${{ steps.lists.outputs.publish }}
+      modules: ${{ steps.modules.outcome }}
+    steps:
+      # Shallow: the content pack is large, fetch-depth 0 is not viable here.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Collect changed notebooks
+        id: changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ '${{ github.event_name }}' = 'workflow_dispatch' ]; then
+            tr ' ' '\n' <<< '${{ inputs.notebooks }}' | sed '/^$/d' > changed.txt
+            cat changed.txt
+            exit 0
+          fi
+          before='${{ github.event.before }}'
+          if [ "$before" = "0000000000000000000000000000000000000000" ]; then
+            echo "first push or force-push to main — no comparison base, nothing to publish"
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh api "repos/${{ github.repository }}/compare/${before}...${{ github.sha }}" > compare.json
+          # The compare API caps files[] at 300; past that we would silently
+          # under-publish, so fail instead of guessing.
+          if [ "$(jq '(.files // []) | length' compare.json)" -ge 300 ]; then
+            echo "::error::compare returned 300 files (API cap) — run the publish manually"
+            exit 1
+          fi
+          jq -r '(.files // [])[].filename' compare.json > changed.txt
+          cat changed.txt
+
+      # The pre-commit hook asks this too, but a clone can be without hooks. A notebook that fails is not published, the others
+      # are, and the publish job fails at its end. Without this step's publish.txt the next step fails.
+      - name: Shared modules are the latest
+        id: modules
+        if: steps.changed.outputs.skip != '1'
+        continue-on-error: true
+        run: node scripts/check-modules.mjs --changed changed.txt publish.txt
+
+      - name: Hand the lists on
+        id: lists
+        if: steps.changed.outputs.skip != '1'
+        run: |
+          set -euo pipefail
+          for name in changed publish; do
+            end="$(openssl rand -hex 16)"
+            { echo "$name<<$end"; cat "$name.txt"; echo "$end"; } >> "$GITHUB_OUTPUT"
+          done
+
+  # A source-only edit changes a notebook's blocks and leaves its #lope-prerender wrapper as it was, so the publish would
+  # carry the old snapshot with the new blocks. This job draws the wrapper again for each notebook being published, with
+  # the CLI of this checkout. A notebook that cannot be drawn fails this job and is not published; the others are.
+  draw:
+    needs: collect
+    if: ${{ contains(needs.collect.outputs.publish, 'notebooks/') }}
+    runs-on: ubuntu-latest
+    # No secret in this job, in any step.
+    permissions:
+      contents: read
+    steps:
+      # Shallow: the content pack is large, fetch-depth 0 is not viable here.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install the lope CLI
+        working-directory: cli
+        run: |
+          npm ci --no-audit --no-fund
+          node build.mjs
+
+      - name: Refresh prerender snapshots
+        timeout-minutes: 30
+        env:
+          PUBLISH: ${{ needs.collect.outputs.publish }}
+        run: |
+          printf '%s\n' "$PUBLISH" > publish.txt
+          bun scripts/refresh-prerender.mjs --changed publish.txt --repo-root . --cli cli --out drawn
+
+      - name: Hand the drawn notebooks on
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: drawn
+          path: drawn
+          if-no-files-found: ignore
+          retention-days: 1
+          overwrite: true
+
+  publish:
+    needs: [collect, draw]
+    # Also when draw failed: what it did not draw is held back below, and the rest is published.
+    if: ${{ !cancelled() && needs.collect.result == 'success' && needs.collect.outputs.skip != '1' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       # Shallow: the content pack is large, fetch-depth 0 is not viable here.
       - uses: actions/checkout@v4
@@ -45,7 +155,11 @@ jobs:
           filter: blob:none
           submodules: false
 
+      # With no version given, setup-bun uses no cache. no-cache keeps it so if one is pinned: the drawing job can save to the
+      # cache, and a bun from there would run with the password.
       - uses: oven-sh/setup-bun@v2
+        with:
+          no-cache: true
 
       # bun does not run lifecycle scripts for untrusted deps, so playwright's
       # browser download never fires — the tool is browserless anyway.
@@ -53,61 +167,40 @@ jobs:
         working-directory: _tools
         run: bun install
 
-      - name: Collect changed notebooks
+      - name: Write the lists
         env:
-          GH_TOKEN: ${{ github.token }}
+          CHANGED: ${{ needs.collect.outputs.changed }}
+          PUBLISH: ${{ needs.collect.outputs.publish }}
         run: |
-          set -euo pipefail
-          if [ '${{ github.event_name }}' = 'workflow_dispatch' ]; then
-            tr ' ' '\n' <<< '${{ inputs.notebooks }}' | sed '/^$/d' > changed.txt
-            cat changed.txt
-            exit 0
-          fi
-          before='${{ github.event.before }}'
-          if [ "$before" = "0000000000000000000000000000000000000000" ]; then
-            echo "first push or force-push to main — no comparison base, nothing to publish"
-            echo "SKIP=1" >> "$GITHUB_ENV"
-            : > changed.txt
-            exit 0
-          fi
-          gh api "repos/${{ github.repository }}/compare/${before}...${{ github.sha }}" > compare.json
-          # The compare API caps files[] at 300; past that we would silently
-          # under-publish, so fail instead of guessing.
-          if [ "$(jq '(.files // []) | length' compare.json)" -ge 300 ]; then
-            echo "::error::compare returned 300 files (API cap) — run the publish manually"
-            exit 1
-          fi
-          jq -r '(.files // [])[].filename' compare.json > changed.txt
-          cat changed.txt
+          printf '%s\n' "$CHANGED" > changed.txt
+          printf '%s\n' "$PUBLISH" > publish.txt
 
-      # The pre-commit hook asks this too, but a clone can be without hooks. A notebook that fails is not published, the others
-      # are, and the last step fails the job. Without this step's publish.txt the publish step fails.
-      - name: Shared modules are the latest
-        id: modules
-        if: env.SKIP != '1'
+      # The publisher is a notebook of this repository, so the next step can change its file. The steps with the password
+      # run the publisher as it is committed.
+      - name: Keep the committed publisher
+        run: |
+          mkdir "$RUNNER_TEMP/publisher"
+          cp notebooks/atproto.html notebooks/@tomlarkworthy_stdlib-table.html "$RUNNER_TEMP/publisher/"
+
+      # Not below v7: v4 to v6 write an entry named x/../../y outside `path`, so an artifact could replace the publisher or
+      # the publish tool, which run with the password.
+      - name: Fetch the drawn notebooks
+        if: needs.draw.result != 'skipped'
         continue-on-error: true
-        run: bun scripts/check-modules.mjs --changed changed.txt publish.txt
+        uses: actions/download-artifact@v7
+        with:
+          name: drawn
+          path: ${{ runner.temp }}/drawn
 
-      # A source-only edit changes a notebook's blocks and leaves its #lope-prerender wrapper as it was, so the
-      # publish would carry the old snapshot with the new blocks. Re-render the wrapper for each notebook being
-      # published, from the CLI in this checkout; the publish step reads the refreshed files. A notebook that
-      # cannot be rendered is not published (its lines are left out of publish.txt, as in the step above), the
-      # others are, and the last step fails the job.
-      - name: Install the lope CLI
-        if: env.SKIP != '1'
-        working-directory: cli
-        run: |
-          npm ci --no-audit --no-fund
-          node build.mjs
-
-      - name: Refresh prerender snapshots
+      # What a notebook drew is not trusted: of each notebook of publish.txt the wrapper alone is taken, and only when it
+      # has no script and leaves the rest of the page as committed. A notebook with a snapshot that was not drawn, or is
+      # refused here, leaves publish.txt, and the last step fails the job.
+      - name: Take the drawn snapshots
         id: prerender
-        if: env.SKIP != '1'
         continue-on-error: true
-        run: bun scripts/refresh-prerender.mjs --changed publish.txt --repo-root . --cli cli
+        run: bun scripts/refresh-prerender.mjs --changed publish.txt --repo-root . --accept "$RUNNER_TEMP/drawn" --dom _tools
 
       - name: Publish
-        if: env.SKIP != '1'
         env:
           ATPROTO_IDENTIFIER: ${{ secrets.ATPROTO_IDENTIFIER }}
           ATPROTO_APP_PASSWORD: ${{ secrets.ATPROTO_APP_PASSWORD }}
@@ -115,13 +208,13 @@ jobs:
           bun _tools/tools/atproto-publish.ts \
             --changed publish.txt \
             --repo-root . \
-            --publisher notebooks/atproto.html \
+            --publisher "$RUNNER_TEMP/publisher/atproto.html" \
             ${{ (github.event_name == 'workflow_dispatch' && inputs.allow_new) && '--allow-new' || '' }}
 
       # A changed module of modules/ becomes a new com.lopecode.module record, unless the newest record there is a version that
       # modules/ does not know.
       - name: Publish modules
-        if: ${{ !cancelled() && env.SKIP != '1' }}
+        if: ${{ !cancelled() }}
         env:
           ATPROTO_IDENTIFIER: ${{ secrets.ATPROTO_IDENTIFIER }}
           ATPROTO_APP_PASSWORD: ${{ secrets.ATPROTO_APP_PASSWORD }}
@@ -130,13 +223,13 @@ jobs:
             --changed changed.txt \
             --modules modules \
             --did did:plc:j7nm3lrd5h7fm3sfhcv3lhfv \
-            --publisher notebooks/atproto.html
+            --publisher "$RUNNER_TEMP/publisher/atproto.html"
 
       # A lexicons/<nsid>.json is a com.atproto.lexicon.schema record of rkey <nsid>,
       # in the repo that _lexicon.<authority> names; the app password must be that repo's.
       - name: Publish lexicons
         # Runs when the notebook step failed too: the two publish independent records.
-        if: ${{ !cancelled() && env.SKIP != '1' }}
+        if: ${{ !cancelled() }}
         env:
           ATPROTO_IDENTIFIER: ${{ secrets.ATPROTO_IDENTIFIER }}
           ATPROTO_APP_PASSWORD: ${{ secrets.ATPROTO_APP_PASSWORD }}
@@ -144,12 +237,12 @@ jobs:
           bun _tools/tools/atproto-publish-lexicons.ts \
             --changed changed.txt \
             --repo-root . \
-            --publisher notebooks/atproto.html
+            --publisher "$RUNNER_TEMP/publisher/atproto.html"
 
       - name: Fail when a notebook was held back
-        if: ${{ !cancelled() && steps.modules.outcome == 'failure' }}
-        run: echo "::error::not published, its shared modules are not the latest; see the step 'Shared modules are the latest'" && exit 1
+        if: ${{ !cancelled() && needs.collect.outputs.modules == 'failure' }}
+        run: echo "::error::not published, its shared modules are not the latest; see the step 'Shared modules are the latest' of the job collect" && exit 1
 
       - name: Fail when a snapshot could not be refreshed
         if: ${{ !cancelled() && steps.prerender.outcome == 'failure' }}
-        run: echo "::error::not published, its prerender snapshot could not be refreshed; see the step 'Refresh prerender snapshots'" && exit 1
+        run: echo "::error::not published, its prerender snapshot could not be refreshed; see the step 'Take the drawn snapshots', and 'Refresh prerender snapshots' of the job draw" && exit 1

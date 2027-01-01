@@ -14,18 +14,22 @@ on:
         default: false
         type: boolean
 
-permissions:
-  contents: write
-  pages: write
-
 concurrency:
   group: atproto-pull
   cancel-in-progress: false
 
+# The job `draw` of atproto-publish.yml runs the code of notebooks, and can save an entry in the Actions cache that is read
+# here. Restoring an entry can write any file of the runner. So `gate` restores it with no right to write, and `pull`, which
+# can push to main, restores no cache: it gets what was kept as text.
 jobs:
-  pull:
+  gate:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      new: ${{ steps.gate.outputs.new }}
+      kept: ${{ steps.gate.outputs.kept }}
     steps:
       # What the last finished run saw: record URI to cid. Lost after 7 days without a run, and then all are looked at.
       - uses: actions/cache/restore@v4
@@ -34,7 +38,7 @@ jobs:
           key: atproto-kept-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: atproto-kept-
 
-      # One request, and the run ends here when nothing is new. A full page (100) is taken as new; a cursor is not asked,
+      # One request, and the run ends with this job when nothing is new. A full page (100) is taken as new; a cursor is not asked,
       # because the server sends one on the last page too. Only the owner's repository is read, on the host that keeps it now:
       # a notebook declared under another DID needs a request of its own here.
       - name: Is a live version new?
@@ -51,12 +55,25 @@ jobs:
             else .records[] | select(.cid != (($kept[0][.uri] // "") | ltrimstr("undeclared "))) | .uri end
           ' "$RUNNER_TEMP/live.json" | tee "$RUNNER_TEMP/new.txt"
           if [ -s "$RUNNER_TEMP/new.txt" ]; then echo "new=1" >> "$GITHUB_OUTPUT"; else echo "nothing new"; fi
+          echo "kept=$(jq -cs '.[0]' "$HOME/atproto-kept.json")" >> "$GITHUB_OUTPUT"
+
+  pull:
+    needs: gate
+    if: needs.gate.outputs.new
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      - name: Write what was kept
+        env:
+          KEPT: ${{ needs.gate.outputs.kept }}
+        run: printf '%s\n' "$KEPT" > "$HOME/atproto-kept.json"
 
       - uses: actions/checkout@v4
-        if: steps.gate.outputs.new
 
       - name: Check out the tool
-        if: steps.gate.outputs.new
         uses: actions/checkout@v4
         with:
           repository: tomlarkworthy/lopecode-dev
@@ -69,7 +86,6 @@ jobs:
           submodules: false
 
       - name: Check out the publisher notebook and the lope CLI
-        if: steps.gate.outputs.new
         uses: actions/checkout@v4
         with:
           repository: tomlarkworthy/lopecode
@@ -84,18 +100,18 @@ jobs:
             scripts
           filter: blob:none
 
+      # With no version given, setup-bun uses no cache. no-cache keeps it so if one is pinned.
       - uses: oven-sh/setup-bun@v2
-        if: steps.gate.outputs.new
+        with:
+          no-cache: true
 
       - name: Install
-        if: steps.gate.outputs.new
         working-directory: _tools
         run: bun install
 
       # Exit 1 is a notebook held back or failed. The others are still committed, and the last step fails the job.
       - name: Pull
         id: pull
-        if: steps.gate.outputs.new
         continue-on-error: true
         run: |
           bun _tools/tools/atproto-pull.ts \
@@ -107,7 +123,6 @@ jobs:
       # A push with this job's token starts no other workflow, and no Pages build, so that is asked for. When main moved
       # in the meantime the push is refused, nothing is kept, and the next run does it again.
       - name: Commit and push
-        if: steps.gate.outputs.new
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -122,7 +137,6 @@ jobs:
           gh api -X POST "repos/${{ github.repository }}/pages/builds" || echo "::warning::the Pages build was not started; the next push starts one"
 
       - name: Keep what was seen
-        if: steps.gate.outputs.new
         uses: actions/cache/save@v4
         with:
           path: ~/atproto-kept.json

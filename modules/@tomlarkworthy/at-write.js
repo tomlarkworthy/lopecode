@@ -1155,7 +1155,7 @@ Each \`files[]\` entry:
 ### Pipeline
 
 1. **Source**: \`exportToHTML\` from \`@tomlarkworthy/exporter-3\` serializes the running runtime, *or* \`file.text()\` reads a dropped \`.html\` lopebook. The head is read once here to prefill the title, description, poster and video fields.
-2. \`DOMParser\` extracts every \`<script id data-mime>\` block; when the page carries exporter-3's prerender wrapper (\`#lope-prerender-style\`, \`#lope-prerender\`, \`#lope-prerender-cleanup\`), it adds the three as one \`prerender.html\` file (\`text/html\`, \`text\`).
+2. \`DOMParser\` extracts every \`<script id data-mime>\` block; when the page carries exporter-3's prerender wrapper (\`#lope-prerender-style\`, \`#lope-prerender\`, \`#lope-prerender-cleanup\`), it adds the wrapper's raw source bytes as one \`prerender.html\` file (\`text/html\`, \`text\`), so browsers and CI carry the same bytes.
 3. Compute CID v1 (raw codec, sha-256) per block client-side.
 4. Diff against the per-DID set of CIDs cached in \`localStorage\`; the dialog renders \`NEW\` vs \`CACHED\` for each block before you click Publish.
 5. On Publish: resolve the poster to a \`com.lopecode.media\` record, write title/description/\`og:image\`/\`og:video\` into the head, and read the head back. Everything below uses what was read.
@@ -2168,26 +2168,86 @@ async html => {
             cid
         });
     }
-    const preStyle = doc.querySelector('#lope-prerender-style');
-    const preDiv = doc.querySelector('#lope-prerender');
-    const preCleanup = doc.querySelector('#lope-prerender-cleanup');
-    if (preStyle && preDiv && preCleanup && !files.some(f => f.id === 'prerender.html')) {
-        const id = 'prerender.html';
-        const mime = 'text/html';
-        const encoding = 'text';
-        const body = [preStyle.outerHTML, preDiv.outerHTML, preCleanup.outerHTML].join('\n');
-        const bytes = textBytes(body);
-        const cid = await utils.computeCid(bytes);
-        files.push({
-            id,
-            mime,
-            encoding,
-            bytes,
-            size: bytes.length,
-            cid
-        });
+    // The exporter-3 prerender wrapper travels as its raw source bytes: DOM serialisation differs between browsers
+    // and CI (Chrome writes <path></path>, linkedom <path />), while the page's own wrapper text is the same in both.
+    if (!files.some(f => f.id === 'prerender.html')) {
+        const closeScript = '</scr' + 'ipt>';
+        const spans = [];
+        for (let i = 0; ;) {
+            const at = html.indexOf('<script', i);
+            if (at === -1)
+                break;
+            const comment = html.indexOf('<!--', i);
+            if (comment !== -1 && comment < at) {
+                const closes = html.indexOf('-->', comment + 4);
+                if (closes === -1)
+                    break;
+                i = closes + 3;
+                continue;
+            }
+            const gt = html.indexOf('>', at);
+            if (gt === -1)
+                break;
+            const close = html.indexOf(closeScript, gt);
+            const end = close === -1 ? html.length : close + closeScript.length;
+            const m = /^<script\s+id="([^"]+)"/.exec(html.slice(at, gt + 1));
+            if (m)
+                spans.push({
+                    id: m[1],
+                    start: at,
+                    end
+                });
+            i = end;
+        }
+        const startTag = '<style id="lope-prerender-style">';
+        let at = -1;
+        for (let j = html.indexOf(startTag); j >= 0; j = html.indexOf(startTag, j + 1)) {
+            if (!spans.some(s => j > s.start && j < s.end)) {
+                at = j;
+                break;
+            }
+        }
+        const cleanup = at === -1 ? null : spans.find(s => s.id === 'lope-prerender-cleanup' && s.start > at);
+        const divAt = at === -1 ? -1 : html.indexOf('<div id="lope-prerender"', at);
+        if (at !== -1 && cleanup && divAt !== -1 && divAt < cleanup.start) {
+            const id = 'prerender.html';
+            const mime = 'text/html';
+            const encoding = 'text';
+            const bytes = textBytes(html.slice(at, cleanup.end));
+            const cid = await utils.computeCid(bytes);
+            files.push({
+                id,
+                mime,
+                encoding,
+                bytes,
+                size: bytes.length,
+                cid
+            });
+        }
     }
     return files;
+}
+)};
+const _prtst2 = function _test_extractFiles_carries_prerender_raw_source_bytes(extractFiles){return(
+async () => {
+    const end = '</scr' + 'ipt>';
+    const wrapper = `<style id="lope-prerender-style">\ntheme\n</style>\n<div id="lope-prerender"><svg><path d="M0 0" /></svg></div>\n<script id="lope-prerender-cleanup">clean()${ end }`;
+    const html = `<html><body>\n${ wrapper }\n<script id="@t/a" type="text/plain" data-mime="application/javascript">a${ end }\n</body></html>`;
+    const files = await extractFiles(html);
+    const pre = files.find(f => f.id === 'prerender.html');
+    if (!pre)
+        throw new Error('no prerender.html entry');
+    if (pre.mime !== 'text/html' || pre.encoding !== 'text')
+        throw new Error(`wrong mime or encoding: ${ pre.mime } ${ pre.encoding }`);
+    const text = new TextDecoder().decode(pre.bytes);
+    if (text !== wrapper)
+        throw new Error(`wrapper not raw source: ${ JSON.stringify(text) }`);
+    if (!text.includes('<path d="M0 0" />'))
+        throw new Error('SVG path not raw source bytes');
+    const phantom = `<html><body><script id="@t/a" type="text/plain" data-mime="application/javascript">const s = '<style id="lope-prerender-style">';${ end }</body></html>`;
+    if ((await extractFiles(phantom)).some(f => f.id === 'prerender.html'))
+        throw new Error('phantom wrapper inside a script block');
+    return 'ok';
 }
 )};
 const _didhost = function _didHost(){return(
@@ -2717,6 +2777,7 @@ export default function define(runtime, observer) {
   $def("_atwswp2", "test_publishBundleVersion_stops_when_the_bundle_moved", ["movingRepo"], _atwswp2);  
   $def("_1d3t3j", "listBundleVersions", ["URLSearchParams"], _1d3t3j);  
   $def("_1ajlyxt", "extractFiles", ["DOMParser","decodeBase64","textBytes","utils"], _1ajlyxt);
+  $def("_prtst2", "test_extractFiles_carries_prerender_raw_source_bytes", ["extractFiles"], _prtst2);
   $def("_xtcard2", "extractCard", ["DOMParser","headMeta"], _xtcard2);
   $def("_hdmeta", "headMeta", ["DOMParser"], _hdmeta);
   $def("_mprxy", "mediaProxy", [], _mprxy);

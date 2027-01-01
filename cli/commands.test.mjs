@@ -169,9 +169,27 @@ test("bundle --prerender boots headlessly and writes a fresh snapshot into the p
     assert.ok(html.match(/<div id="lope-prerender">[\s\S]*?<\/div>\n<script id="lope-prerender-cleanup">/)[0].length > 1000);
     assert.match(html, /<div id="lopepage-2" style="[^"]*\binset: 0;/);
     assert.match(html, /<div class="lp2-host" style="[^"]*\binset: 0;/);
+    assert.ok(html.includes("#lopepage-2 .observablehq, #lopepage .observablehq"), "cleanup waits for either frame");
     assert.ok(!existsSync(`${t}/d/prerender.html`), "the directory is unchanged");
     assert.equal(lope("unbundle", `${t}/o.html`, `${t}/e`).status, 0);
     assert.ok(existsSync(`${t}/e/prerender.html`));
+  } finally { rmSync(t, { recursive: true, force: true }); }
+});
+test("bundle --prerender snapshots a v1 #lopepage frame", () => {
+  const V1 = new URL("../notebooks/@tomlarkworthy_lopepage.html", import.meta.url).pathname;
+  const t = mkdtempSync(join(tmpdir(), "lope-prerender-v1-"));
+  try {
+    assert.equal(lope("unbundle", V1, `${t}/d`).status, 0);
+    const r = lope("bundle", `${t}/d`, "-o", `${t}/o.html`, "--prerender");
+    assert.equal(r.status, 0, r.stderr);
+    const html = readFileSync(`${t}/o.html`, "utf8");
+    assert.match(html, /<style id="lope-prerender-style">/);
+    assert.match(html, /<div id="lope-prerender"><style>/);
+    const wrapper = html.match(/<div id="lope-prerender">[\s\S]*?<\/div>\n<script id="lope-prerender-cleanup">/);
+    assert.ok(wrapper, "wrapper present");
+    assert.match(wrapper[0], /<div id="lopepage"/);
+    assert.doesNotMatch(wrapper[0], /id="lopepage-2"/);
+    assert.ok(html.includes("#lopepage-2 .observablehq, #lopepage .observablehq"), "cleanup waits for either frame");
   } finally { rmSync(t, { recursive: true, force: true }); }
 });
 // a copy of the exporter-3 notebook with extra blocks put in before bootconf.json

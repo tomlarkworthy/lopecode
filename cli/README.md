@@ -215,8 +215,8 @@ notebook with `headless/load-notebook.js`, runs the cells and writes the outcome
 
 `bundle --prerender` reuses that host and loader, with a browserless snapshot in
 `headless/render-prerender.js`. It builds the page once with no snapshot, boots it in happy-dom,
-clones `#lopepage-2` with its head styles (scripts removed), and passes that as `prerenderHTML` to a
-second `bundle()`. It runs under Bun and Node; the Node adapter adds `--experimental-vm-modules` for
+clones `#lopepage-2` (or `#lopepage` for a notebook that still boots the v1 frame) with its head
+styles (scripts removed), and passes that as `prerenderHTML` to a second `bundle()`. It runs under Bun and Node; the Node adapter adds `--experimental-vm-modules` for
 the child. The compiled binary has no separate script file to spawn and returns an error. The
 snapshot goes into `-o` only; `prerender.html` in the directory is unchanged. It uses the hash in
 `lopecode.json`; there is no `--hash` flag. The notebook's code runs with your user's permissions,

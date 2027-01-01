@@ -6905,14 +6905,15 @@ async function exportToHTML({mains = new Map(), runtime = _runtime, options = {}
         // Prerender defaults ON (matching the exporter UI toggle); only an explicit
         // "prerender": false in bootconf.json turns it off. Flag persists across re-exports.
         options.prerender = resolvePrerender(options.prerender, conf.prerender);
-        // Snapshot the live lopepage-2 DOM (only when exporting this running notebook).
-        // The snapshot keeps its id="lopepage-2" and scoped styles unchanged; book() emits it
+        // Snapshot the live frame DOM (only when exporting this running notebook):
+        // #lopepage-2, or #lopepage for a notebook that still boots the v1 frame.
+        // The snapshot keeps its frame root id and scoped styles unchanged; book() emits it
         // as light DOM (so parsers read it) and hoists it into a shadow root before boot, so
         // it is invisible to the runtime's document queries (otherwise duplicated
         // editors/inputs corrupt the boot).
         if (options.prerender && runtime === _runtime && options.prerenderHTML == null) {
             try {
-                const src = document.getElementById('lopepage-2');
+                const src = document.getElementById('lopepage-2') || document.getElementById('lopepage');
                 if (src) {
                     const clone = src.cloneNode(true);
                     clone.querySelectorAll('script').forEach(s => s.remove());
@@ -8295,7 +8296,7 @@ async ({ mains, specs, options, system, bootloaderSource }) => {
     .headless}${tickLine}${tickDelayLine}${prerenderLine}
 }
 </scr` + `ipt><!--/-->`;
-  // Prerender: bake the live lopepage-2 chrome+content into <body> so the page shows
+  // Prerender: bake the live frame chrome+content into <body> so the page shows
   // (styled, no JS) before boot, then a MutationObserver removes it once the real
   // #lopepage-2 mounts. Snapshot captured in exportToHTML (browser side).
   const themeCss = (options.style || [])
@@ -8335,8 +8336,8 @@ ${themeCss}
       while (pr.firstChild) sr.appendChild(pr.firstChild);
     }
   } catch (e) { drop(); return; } // no shadow support: drop rather than corrupt the boot
-  // snapshot's own #lopepage-2 is inside the shadow -> this only matches the live page
-  function ready() { return !!document.querySelector('#lopepage-2 .observablehq'); }
+  // snapshot's own frame root is inside the shadow -> this only matches the live page
+  function ready() { return !!document.querySelector('#lopepage-2 .observablehq, #lopepage .observablehq'); }
   if (ready()) { drop(); return; }
   var mo = new MutationObserver(function () { if (ready()) { mo.disconnect(); drop(); } });
   mo.observe(document.documentElement, { childList: true, subtree: true });

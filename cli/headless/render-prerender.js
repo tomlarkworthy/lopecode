@@ -1,5 +1,6 @@
 // The process behind `lope bundle --prerender`: boots a notebook in happy-dom (no browser) and writes
-// the #lopepage-2 snapshot as exporter-3's prerenderHTML: head styles, then the cloned page without scripts.
+// the frame snapshot as exporter-3's prerenderHTML: head styles, then the cloned page without scripts.
+// The frame root is #lopepage-2, or #lopepage for a notebook that still boots the v1 frame.
 //   node --experimental-vm-modules render-prerender.js <result.json> <notebook.html>
 import { writeFileSync } from "node:fs";
 import { loadNotebook } from "./load-notebook.js";
@@ -30,7 +31,8 @@ try {
     const page = ex.getVariable?.("lp2_page")?.value;
     if (page && page.nodeType === 1) { d.body.appendChild(page); root = page; }
   }
-  if (!root) refuse("no #lopepage-2 after boot; cannot prerender this notebook");
+  if (!root) root = d.querySelector("#lopepage");
+  if (!root) refuse("no #lopepage-2 or #lopepage after boot; cannot prerender this notebook");
   const clone = root.cloneNode(true);
   clone.querySelectorAll("script").forEach((s) => s.remove());
   const headCss = [...d.head.querySelectorAll("style")].filter((s) => s.id !== "lope-prerender-style").map((s) => s.outerHTML).join("\n");

@@ -1,8 +1,10 @@
 // Command behaviour: output, stream and exit code. node --test cli/
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -191,6 +193,81 @@ test("bundle --prerender snapshots a v1 #lopepage frame", () => {
     assert.doesNotMatch(wrapper[0], /id="lopepage-2"/);
     assert.ok(html.includes("#lopepage-2 .observablehq, #lopepage .observablehq"), "cleanup waits for either frame");
   } finally { rmSync(t, { recursive: true, force: true }); }
+});
+const slowFetchPrerender = async (handler) => {
+  const server = createServer(handler);
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const t = mkdtempSync(join(tmpdir(), "lope-prerender-fetch-"));
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/slow`;
+    const id = "@tomlarkworthy/slow-fetch";
+    const mod = `export default function define(runtime, observer) {
+  const main = runtime.module();
+  main.variable(observer("value")).define("value", [], async function() {
+    let root = document.getElementById("lopepage-2");
+    if (!root) { root = document.createElement("div"); root.id = "lopepage-2"; document.body.appendChild(root); }
+    root.textContent = "waiting";
+    const text = await (await fetch(${JSON.stringify(url)})).text();
+    root.textContent = text;
+    return text;
+  });
+  return main;
+}
+`;
+    const withBlock = withBlocks(t, block(id, "application/javascript", mod));
+    let html = readFileSync(withBlock, "utf8");
+    html = html.replace(/<script id="bootconf\.json"[\s\S]*?<\/script>/, (m) => {
+      const conf = JSON.parse(m.slice(m.indexOf(">\n") + 2, m.lastIndexOf("\n</scr" + "ipt>")));
+      conf.mains = [id];
+      return `<script id="bootconf.json"\n  type="text/plain"\n  data-mime="application/json"\n>\n${JSON.stringify(conf)}\n</scr` + `ipt>`;
+    });
+    writeFileSync(withBlock, html);
+    const run = (args) => new Promise((resolve, reject) => {
+      const child = spawn(RUN[0], [...RUN.slice(1), ...args], { stdio: ["ignore", "pipe", "pipe"] });
+      let stdout = "", stderr = "";
+      child.stdout.on("data", (d) => (stdout += d));
+      child.stderr.on("data", (d) => (stderr += d));
+      child.on("error", reject);
+      child.on("close", (status) => resolve({ status, stdout, stderr }));
+    });
+    assert.equal((await run(["unbundle", withBlock, `${t}/d`])).status, 0);
+    const r = await run(["bundle", `${t}/d`, "-o", `${t}/o.html`, "--prerender"]);
+    assert.equal(r.status, 0, r.stderr);
+    const out = readFileSync(`${t}/o.html`, "utf8");
+    const wrapper = out.match(/<div id="lope-prerender">[\s\S]*?<\/div>\n<script id="lope-prerender-cleanup">/);
+    assert.ok(wrapper, "wrapper present");
+    return wrapper[0];
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+    rmSync(t, { recursive: true, force: true });
+  }
+};
+test("bundle --prerender waits for a cell's in-flight fetch before snapshotting", async () => {
+  const wrapper = await slowFetchPrerender((req, res) => setTimeout(() => {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end("fetched-after-2s");
+  }, 2000));
+  assert.match(wrapper, /fetched-after-2s/);
+  assert.doesNotMatch(wrapper, /waiting/);
+});
+test("bundle --prerender waits for a fetch body that ends after quick headers", async () => {
+  const wrapper = await slowFetchPrerender((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.flushHeaders();
+    setTimeout(() => res.end("fetched-after-2s"), 2000);
+  });
+  assert.match(wrapper, /fetched-after-2s/);
+  assert.doesNotMatch(wrapper, /waiting/);
+});
+test("bundle --prerender waits for a body that ends after slow headers", async () => {
+  const wrapper = await slowFetchPrerender((req, res) => setTimeout(() => {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.flushHeaders();
+    setTimeout(() => res.end("fetched-after-2s"), 600);
+  }, 2000));
+  assert.match(wrapper, /fetched-after-2s/);
+  assert.doesNotMatch(wrapper, /waiting/);
 });
 // a copy of the exporter-3 notebook with extra blocks put in before bootconf.json
 const withBlocks = (t, extra) => {
@@ -557,9 +634,6 @@ test("check: a block that does not parse is a syntax finding; usage errors are e
 });
 
 // --- outdated and update from at://DID: a PLC and a PDS on localhost, serving com.lopecode.module records
-import { spawn } from "node:child_process";
-import { createServer } from "node:http";
-import { createHash } from "node:crypto";
 const cidOf = (bytes) => {
   const all = Buffer.concat([Buffer.from([1, 0x55, 0x12, 0x20]), createHash("sha256").update(bytes).digest()]), A = "abcdefghijklmnopqrstuvwxyz234567";
   let out = "b", bits = 0, value = 0;

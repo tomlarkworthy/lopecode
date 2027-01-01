@@ -351,6 +351,24 @@ export async function loadNotebook(notebookPath, options = {}) {
   }
 
   const _realFetch = globalThis.fetch;
+  // Network fetches and their body reads still pending; the settle loop below waits for them.
+  // Direct reads of `res.body` as a stream (getReader/for await) are not counted.
+  let inFlightFetches = 0;
+  function trackBodyReads(res) {
+    for (const k of ["text", "json", "arrayBuffer", "blob", "bytes", "formData"]) {
+      if (typeof res[k] !== "function") continue;
+      const read = res[k].bind(res);
+      res[k] = () => {
+        inFlightFetches++;
+        let r;
+        try { r = read(); } catch (e) { inFlightFetches--; throw e; }
+        return Promise.resolve(r).finally(() => { inFlightFetches--; });
+      };
+    }
+    const clone = typeof res.clone === "function" ? res.clone.bind(res) : null;
+    if (clone) res.clone = () => trackBodyReads(clone());
+    return res;
+  }
   function patchedFetch(url, init) {
     if (typeof url === "string") {
       let id;
@@ -363,7 +381,10 @@ export async function loadNotebook(notebookPath, options = {}) {
         });
       }
     }
-    return _realFetch(url, init);
+    inFlightFetches++;
+    let p;
+    try { p = _realFetch(url, init); } catch (e) { inFlightFetches--; throw e; }
+    return Promise.resolve(p).then(trackBodyReads).finally(() => { inFlightFetches--; });
   }
 
   // ---- 5. Blob URL tracking ----
@@ -633,7 +654,7 @@ export async function loadNotebook(notebookPath, options = {}) {
       if (v._value !== undefined || v._error !== undefined) settled++;
     }
 
-    if (settled === lastSettled) {
+    if (settled === lastSettled && inFlightFetches === 0) {
       stableCount++;
     } else {
       stableCount = 0;

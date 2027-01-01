@@ -88,6 +88,24 @@ jobs:
         continue-on-error: true
         run: bun scripts/check-modules.mjs --changed changed.txt publish.txt
 
+      # A source-only edit changes a notebook's blocks and leaves its #lope-prerender wrapper as it was, so the
+      # publish would carry the old snapshot with the new blocks. Re-render the wrapper for each notebook being
+      # published, from the CLI in this checkout; the publish step reads the refreshed files. A notebook that
+      # cannot be rendered is not published (its lines are left out of publish.txt, as in the step above), the
+      # others are, and the last step fails the job.
+      - name: Install the lope CLI
+        if: env.SKIP != '1'
+        working-directory: cli
+        run: |
+          npm ci --no-audit --no-fund
+          node build.mjs
+
+      - name: Refresh prerender snapshots
+        id: prerender
+        if: env.SKIP != '1'
+        continue-on-error: true
+        run: bun scripts/refresh-prerender.mjs --changed publish.txt --repo-root . --cli cli
+
       - name: Publish
         if: env.SKIP != '1'
         env:
@@ -131,3 +149,7 @@ jobs:
       - name: Fail when a notebook was held back
         if: ${{ !cancelled() && steps.modules.outcome == 'failure' }}
         run: echo "::error::not published, its shared modules are not the latest; see the step 'Shared modules are the latest'" && exit 1
+
+      - name: Fail when a snapshot could not be refreshed
+        if: ${{ !cancelled() && steps.prerender.outcome == 'failure' }}
+        run: echo "::error::not published, its prerender snapshot could not be refreshed; see the step 'Refresh prerender snapshots'" && exit 1

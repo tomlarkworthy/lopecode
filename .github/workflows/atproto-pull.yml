@@ -31,29 +31,46 @@ jobs:
       new: ${{ steps.gate.outputs.new }}
       kept: ${{ steps.gate.outputs.kept }}
     steps:
-      # What the last finished run saw: record URI to cid. Lost after 7 days without a run, and then all are looked at.
+      # What the last finished run saw: record URI to cid, and to the key of its newest kept version. Lost after 7 days without a run, and then all are looked at.
       - uses: actions/cache/restore@v4
         with:
           path: ~/atproto-kept.json
           key: atproto-kept-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: atproto-kept-
 
-      # One request, and the run ends with this job when nothing is new. A full page (100) is taken as new; a cursor is not asked,
+      # The live bundles in one request. When each has the cid that was kept, the newest kept version of each notebook of this
+      # repository is asked too, with one curl: a version accepted again can have the cid it had before, and each accept makes a
+      # new com.lopecode.bundle.version. The run ends with this job when nothing is new. atproto-pull.ts (`toPull`, `keep`) has the same rule. A full page (100) is taken as new; a cursor is not asked,
       # because the server sends one on the last page too. Only the owner's repository is read, on the host that keeps it now:
       # a notebook declared under another DID needs a request of its own here.
       - name: Is a live version new?
         id: gate
         env:
-          LIST: https://earthstar.us-east.host.bsky.network/xrpc/com.atproto.repo.listRecords?repo=did:plc:j7nm3lrd5h7fm3sfhcv3lhfv&collection=com.lopecode.bundle&limit=100
+          DID: did:plc:j7nm3lrd5h7fm3sfhcv3lhfv
+          PDS: https://earthstar.us-east.host.bsky.network
         run: |
           set -euo pipefail
           if [ '${{ inputs.all }}' = 'true' ]; then rm -f "$HOME/atproto-kept.json"; fi
           [ -s "$HOME/atproto-kept.json" ] || echo '{}' > "$HOME/atproto-kept.json"
-          curl -sSf --retry 3 "$LIST" > "$RUNNER_TEMP/live.json"
+          list="$PDS/xrpc/com.atproto.repo.listRecords?repo=$DID&collection=com.lopecode.bundle"
+          curl -sSf --retry 3 "$list&limit=100" > "$RUNNER_TEMP/live.json"
           jq -r --slurpfile kept "$HOME/atproto-kept.json" '
             if (.records | length) >= 100 then "a full page"
             else .records[] | select(.cid != (($kept[0][.uri] // "") | ltrimstr("undeclared "))) | .uri end
           ' "$RUNNER_TEMP/live.json" | tee "$RUNNER_TEMP/new.txt"
+          names=$(jq -r --slurpfile kept "$HOME/atproto-kept.json" '
+            [.records[] | select(.cid == $kept[0][.uri]) | .uri | split("/") | last] | join(",")
+          ' "$RUNNER_TEMP/live.json")
+          if [ ! -s "$RUNNER_TEMP/new.txt" ] && [ -n "$names" ]; then
+            # Keys are listed from the last, and "~" is after every other character of one.
+            curl -sSf --retry 3 --parallel --create-dirs "$list.version&limit=1&cursor={$names}--~" -o "$RUNNER_TEMP/newest/#1.json"
+            jq -r --arg did "$DID" --slurpfile kept "$HOME/atproto-kept.json" '
+              (input_filename | split("/") | last | rtrimstr(".json")) as $name
+              | ([.records[].uri | split("/") | last | select(startswith($name + "--"))][0] // "") as $newest
+              | select($newest != $kept[0]["at://\($did)/com.lopecode.bundle.version/\($name)"])
+              | "at://\($did)/com.lopecode.bundle/\($name)"
+            ' "$RUNNER_TEMP"/newest/*.json | tee "$RUNNER_TEMP/new.txt"
+          fi
           if [ -s "$RUNNER_TEMP/new.txt" ]; then echo "new=1" >> "$GITHUB_OUTPUT"; else echo "nothing new"; fi
           echo "kept=$(jq -cs '.[0]' "$HOME/atproto-kept.json")" >> "$GITHUB_OUTPUT"
 

@@ -809,6 +809,26 @@ const _15tmvtb = async function _test_define_cell_over_an_implicit_reference(cre
     deleteModule(name, runtime);
   }
 };
+const _rtnm01 = async function _test_run_tests_names_the_module_that_holds_the_test(createModule,runtime,cc_find_module,cc_handle_run_tests,deleteModule) {
+  // an imported module is a variable "module NAME" of the importer, which must not become the importer's name
+  const id = Math.random().toString(36).slice(2);
+  const imported = "test-imported-" + id, holder = "test-holder-" + id;
+  const a = createModule(imported, runtime), b = createModule(holder, runtime);
+  try {
+    delete b._name; // a module the notebook boots has no _name, only its entry in runtime.mains
+    b.define("module " + imported, [], () => a);
+    b.define("test_held_" + id, [], () => "ok");
+    for (let i = 0; i < 100 && !cc_find_module.nameOf(runtime, b); i++) await new Promise((r) => setTimeout(r, 50));
+    const res = await cc_handle_run_tests({ params: { filter: holder } }, runtime);
+    if (!res.ok) throw new Error(res.error);
+    const names = res.result.tests.map((t) => t.module + "#" + t.name);
+    if (names.join() !== holder + "#test_held_" + id) throw new Error("got " + names);
+    return "ok";
+  } finally {
+    deleteModule(holder, runtime);
+    deleteModule(imported, runtime);
+  }
+};
 const _1xkaywh = function _cc_handle_delete_variable(cc_find_module,lookupVariable){return(
 function handleDeleteVariable(cmd, runtime) {
     var name = cmd.params.name;
@@ -909,7 +929,7 @@ const _1fw44m5 = function _cc_handle_list_cells(cc_find_module)
         };
     };
 };
-const _ivi416 = function _cc_handle_run_tests()
+const _ivi416 = function _cc_handle_run_tests(cc_find_module)
 {
     return function handleRunTests(cmd, runtime) {
         var filter = cmd.params.filter;
@@ -930,20 +950,12 @@ const _ivi416 = function _cc_handle_run_tests()
                 });
                 return;
             }
-            var moduleNames = new Map();
-            for (var v2 of runtime._variables) {
-                if (v2._module && !moduleNames.has(v2._module)) {
-                    var modName = v2._module._name || (v2._name && v2._name.startsWith('module ') ? v2._name : null);
-                    if (modName)
-                        moduleNames.set(v2._module, modName);
-                }
-            }
             var testVars = [];
             for (var variable of runtime._variables) {
                 var name = variable._name;
                 if (typeof name === 'string' && name.startsWith('test_')) {
                     if (filter) {
-                        var moduleName = moduleNames.get(variable._module) || '';
+                        var moduleName = cc_find_module.nameOf(runtime, variable._module) || 'main';
                         if (!name.includes(filter) && !moduleName.includes(filter))
                             continue;
                     }
@@ -962,7 +974,7 @@ const _ivi416 = function _cc_handle_run_tests()
             for (var vi = 0; vi < testVars.length; vi++) {
                 (function (v3) {
                     var tName = v3._name;
-                    var tModuleName = moduleNames.get(v3._module) || 'main';
+                    var tModuleName = cc_find_module.nameOf(runtime, v3._module) || 'main';
                     var fullName = tModuleName + '#' + tName;
                     var p = new Promise(function (resolve) {
                         var timeoutId = setTimeout(function () {
@@ -2100,7 +2112,8 @@ export default function define(runtime, observer) {
   $def("_1xkaywh", "cc_handle_delete_variable", ["cc_find_module","lookupVariable"], _1xkaywh);  
   $def("_1c0824h", "cc_handle_list_variables", ["cc_find_module"], _1c0824h);  
   $def("_1fw44m5", "cc_handle_list_cells", ["cc_find_module"], _1fw44m5);  
-  $def("_ivi416", "cc_handle_run_tests", [], _ivi416);  
+  $def("_ivi416", "cc_handle_run_tests", ["cc_find_module"], _ivi416);  
+  $def("_rtnm01", "test_run_tests_names_the_module_that_holds_the_test", ["createModule","runtime","cc_find_module","cc_handle_run_tests","deleteModule"], _rtnm01);  
   $def("_ekri0k", "cc_handle_create_module", ["createModule"], _ekri0k);  
   $def("_vky6eh", "cc_handle_delete_module", ["deleteModule"], _vky6eh);  
   $def("_opk97n", "cc_handle_eval", ["cc_serialize_value"], _opk97n);  
